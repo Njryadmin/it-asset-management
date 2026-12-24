@@ -39,18 +39,50 @@ def test_every_route_is_classified():
     """A new endpoint without an entry must fail CI, not ship unauthenticated."""
     from app.main import app
 
+    # FastAPI >= 0.11x keeps `include_router` results as `_IncludedRouter` objects,
+    # so `app.routes` no longer exposes the flattened APIRoute list. Walking
+    # `app.routes` therefore used to match *nothing* and passed vacuously; the
+    # generated OpenAPI schema is the authoritative, fully-resolved route table.
+    spec = app.openapi()
+    paths: dict[str, dict] = spec.get("paths", {})
+
+    # Guard against the check going vacuous again (e.g. a schema that silently
+    # ends up empty would otherwise make this test pass without checking a thing).
+    assert len(paths) > 50, f"路由表异常：只解析出 {len(paths)} 条路径，覆盖检查可能已失效"
+
     missing: list[str] = []
-    for route in app.routes:
-        if not isinstance(route, APIRoute):
+    for path, operations in paths.items():
+        if not path.startswith("/api/v1"):
             continue
-        if not route.path.startswith("/api/v1"):
-            continue
-        for method in route.methods or set():
-            if method in {"HEAD", "OPTIONS"}:
+        for method in operations:
+            if method.upper() in {"HEAD", "OPTIONS", "PARAMETERS"}:
                 continue
-            if not is_declared(method, route.path):
-                missing.append(f"{method} {route.path}")
+            if not is_declared(method.upper(), path):
+                missing.append(f"{method.upper()} {path}")
 
     assert not missing, "未登记权限的路由（默认拒绝，需在 route_permissions.py 登记）：\n" + "\n".join(
         sorted(missing)
     )
+
+
+def test_no_declared_rule_points_at_a_missing_route():
+    """The reverse direction: a permission entry for an endpoint that no longer exists."""
+    from app.main import app
+
+    spec = app.openapi()
+    paths = {path for path in spec.get("paths", {}) if path.startswith("/api/v1")}
+    declared = {
+        (method, rule.template)
+        for rule in RULES
+        for method in rule.methods
+        if rule.template.startswith("/api/v1")
+    }
+
+    stale = sorted(
+        f"{method} {template}"
+        for method, template in declared
+        if template not in paths and not template.startswith("/api/v1/settings/static")
+    )
+
+    assert not stale, "权限表里存在已不存在的路由，请清理 route_permissions.py：\n" + "\n".join(stale)
+

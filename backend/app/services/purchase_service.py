@@ -248,8 +248,13 @@ async def mark_purchased(
     *,
     actual_price: Any = None,
     asset_code_prefix: str = "AST",
-) -> Asset:
-    """approved -> purchased, creating the asset record in the same transaction."""
+) -> list[Asset]:
+    """approved -> purchased, creating one asset per requested unit.
+
+    The purchase request's `quantity` decides how many asset records are created
+    (each with its own asset code and a `purchase_request_id` back-reference).
+    All assets and both audit entries share the caller's transaction.
+    """
     if pr.status != PurchaseRequestStatus.APPROVED:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST, detail="只能对已审批通过的申请执行采购入库"
@@ -257,43 +262,52 @@ async def mark_purchased(
     if pr.category_id is None:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="采购申请缺少资产分类，无法自动入库，请先补充分类",
+            detail="采购申请未指定分类，无法入库",
         )
 
     pr.status = PurchaseRequestStatus.PURCHASED
-    pr.purchased_at = _now()
+    purchased_at = _now()
+    pr.purchased_at = purchased_at
     if actual_price is not None:
         pr.actual_price = actual_price
+    unit_price = pr.actual_price if pr.actual_price is not None else pr.estimated_price
 
-    asset = Asset(
-        name=pr.title,
-        asset_code=await next_asset_code(db, asset_code_prefix),
-        category_id=pr.category_id,
-        supplier_id=pr.supplier_id,
-        status=AssetStatus.IDLE,
-        purchase_date=_now().date(),
-        purchase_price=pr.actual_price if pr.actual_price is not None else pr.estimated_price,
-        region=pr.region,
-        description=f"来源于采购申请单：{pr.title}（{pr.id}）",
-    )
-    db.add(asset)
+    quantity = max(int(pr.quantity or 1), 1)
+    description = f"来源于采购申请单：{pr.title}（{pr.id}）"
+    assets: list[Asset] = []
+    for index in range(1, quantity + 1):
+        asset = Asset(
+            name=pr.title if index == 1 else f"{pr.title} #{index}",
+            asset_code=await next_asset_code(db, asset_code_prefix),
+            category_id=pr.category_id,
+            supplier_id=pr.supplier_id,
+            status=AssetStatus.IDLE,
+            purchase_date=purchased_at.date(),
+            purchase_price=unit_price,
+            region=pr.region,
+            description=description,
+            purchase_request_id=pr.id,
+        )
+        db.add(asset)
+        assets.append(asset)
     await db.flush()
 
-    await log_action(
-        db,
-        biz_type="assets",
-        biz_id=asset.id,
-        action="CREATE",
-        actor=actor,
-        after={
-            "id": asset.id,
-            "name": asset.name,
-            "asset_code": asset.asset_code,
-            "purchase_request_id": pr.id,
-        },
-        asset_code=asset.asset_code,
-        summary=f"采购入库自动创建资产：{asset.name}",
-    )
+    for asset in assets:
+        await log_action(
+            db,
+            biz_type="assets",
+            biz_id=asset.id,
+            action="CREATE",
+            actor=actor,
+            after={
+                "id": asset.id,
+                "name": asset.name,
+                "asset_code": asset.asset_code,
+                "purchase_request_id": pr.id,
+            },
+            asset_code=asset.asset_code,
+            summary=f"采购入库自动创建资产：{asset.name}",
+        )
     await log_action(
         db,
         biz_type="purchase_requests",
@@ -301,7 +315,11 @@ async def mark_purchased(
         action="PURCHASE",
         actor=actor,
         before={"status": PurchaseRequestStatus.APPROVED.value},
-        after={"status": pr.status.value, "asset_code": asset.asset_code},
-        summary=f"采购完成并入库：{pr.title}",
+        after={
+            "status": pr.status.value,
+            "asset_codes": [asset.asset_code for asset in assets],
+            "count": len(assets),
+        },
+        summary=f"采购完成并入库：{pr.title}（共 {len(assets)} 件）",
     )
-    return asset
+    return assets

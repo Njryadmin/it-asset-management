@@ -49,6 +49,14 @@ docker run --rm \
   -v "$BACKUP_DIR:/backup" \
   alpine:3.20 tar czf "/backup/static-$TS.tar.gz" -C /data .
 
+# ---------- 2b. 私有附件（发票 / 合同 / 照片） ----------
+ATTACH_FILE="$BACKUP_DIR/attachments-$TS.tar.gz"
+log "打包附件卷 ${PROJECT}_attachments -> $ATTACH_FILE"
+docker run --rm \
+  -v "${PROJECT}_attachments:/data:ro" \
+  -v "$BACKUP_DIR:/backup" \
+  alpine:3.20 tar czf "/backup/attachments-$TS.tar.gz" -C /data .
+
 # ---------- 3. 部署配置（含密钥，权限 600） ----------
 if [ "${BACKUP_ENV:-true}" = "true" ] && [ -f .env ]; then
   cp .env "$BACKUP_DIR/env-$TS"
@@ -58,7 +66,7 @@ fi
 
 # ---------- 4. 清理过期备份 ----------
 log "清理 $RETENTION_DAYS 天前的备份"
-find "$BACKUP_DIR" -maxdepth 1 -type f \( -name 'db-*.sql.gz' -o -name 'static-*.tar.gz' -o -name 'env-*' \) \
+find "$BACKUP_DIR" -maxdepth 1 -type f \( -name 'db-*.sql.gz' -o -name 'static-*.tar.gz' -o -name 'attachments-*.tar.gz' -o -name 'env-*' \) \
   -mtime "+$RETENTION_DAYS" -print -delete
 
 log "完成：$(ls -1 "$BACKUP_DIR" | wc -l) 个文件，目录 $BACKUP_DIR"

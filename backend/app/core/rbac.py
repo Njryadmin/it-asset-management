@@ -53,6 +53,17 @@ PERMISSIONS: dict[str, str] = {
     "settings:write": "修改系统设置",
     "roles:read": "查看角色",
     "roles:write": "维护角色",
+    "attachments:read": "查看资产附件",
+    "attachments:write": "上传/删除资产附件",
+    "disposals:read": "查看报废处置",
+    "disposals:write": "发起/完成报废处置",
+    "disposals:approve": "审批报废处置",
+    "stocktakes:read": "查看盘点",
+    "stocktakes:write": "发起/执行盘点",
+    "depreciation:write": "生成折旧快照",
+    "notifications:read": "查看通知配置与发送记录",
+    "notifications:write": "修改通知配置并发送",
+    "ai:use": "使用智能助手",
 }
 
 ALL_PERMISSIONS: frozenset[str] = frozenset(PERMISSIONS)
@@ -68,37 +79,48 @@ ROLE_DEFINITIONS: dict[str, dict] = {
     },
     "asset_manager": {
         "name": "资产管理员",
-        "description": "负责资产、分类、供应商、转移与维保的日常维护",
+        "description": "负责资产、分类、供应商、转移、维保、盘点与报废的日常维护",
         "permissions": [
             "assets:read", "assets:write", "assets:delete", "assets:import",
             "assets:export", "assets:assign",
             "categories:read", "categories:write",
             "suppliers:read", "suppliers:write",
             "departments:read",
+            # 领用/调拨/盘点/报废的表单需要选择使用人，只有 transfers:write
+            # 而没有 users:read 会让这些下拉退化成手填 ID。
+            "users:read",
             "purchases:read",
             "transfers:read", "transfers:write",
             "maintenance:read", "maintenance:write",
-            "depreciation:read", "reports:read", "settings:read",
+            "depreciation:read", "depreciation:write", "reports:read", "settings:read",
+            "attachments:read", "attachments:write",
+            "stocktakes:read", "stocktakes:write",
+            "disposals:read", "disposals:write",
+            "notifications:read", "ai:use",
         ],
     },
     "approver": {
         "name": "审批人",
-        "description": "查看并处理采购审批",
+        "description": "查看并处理采购与报废审批",
         "permissions": [
             "approvals:read", "approvals:act",
             "purchases:read", "purchases:approve",
+            "disposals:read", "disposals:approve",
+            "stocktakes:read",
             "assets:read", "departments:read", "reports:read",
         ],
     },
     "auditor": {
         "name": "审计员",
-        "description": "全局只读，可查看审计日志与全部报表",
+        "description": "全局只读，可查看审计日志、全部报表与盘点/报废记录",
         "permissions": [
             "audit:read", "reports:read", "depreciation:read",
             "assets:read", "purchases:read", "approvals:read",
             "maintenance:read", "transfers:read",
             "categories:read", "suppliers:read", "departments:read",
             "settings:read",
+            "attachments:read", "stocktakes:read", "disposals:read",
+            "notifications:read",
         ],
     },
     "viewer": {
@@ -106,16 +128,20 @@ ROLE_DEFINITIONS: dict[str, dict] = {
         "description": "只读查看资产与基础数据",
         "permissions": [
             "assets:read", "categories:read", "suppliers:read",
-            "departments:read", "reports:read",
+            "departments:read", "reports:read", "attachments:read",
         ],
     },
     "dept_owner": {
         "name": "部门负责人",
-        "description": "查看本部门资产并提交采购申请（通常配合部门数据范围）",
+        "description": "查看本部门资产、发起采购与盘点（通常配合部门数据范围）",
         "permissions": [
             "assets:read", "categories:read", "departments:read",
+            # 盘点登记需要选择「实盘使用人」
+            "users:read",
             "purchases:read", "purchases:create",
             "maintenance:read", "reports:read",
+            "attachments:read", "stocktakes:read", "stocktakes:write",
+            "disposals:read", "ai:use",
         ],
     },
 }

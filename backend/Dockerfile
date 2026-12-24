@@ -22,7 +22,7 @@ COPY . .
 # no permission bits at all, and COPY preserves that mode. Normalise it here so
 # the unprivileged runtime account can read the code, and make the entrypoint
 # both readable and executable.
-RUN mkdir -p /app/static && \
+RUN mkdir -p /app/static /app/attachments && \
     chmod -R a+rX /app && \
     chmod 0755 /app/docker-entrypoint.sh && \
     chown -R app:app /app

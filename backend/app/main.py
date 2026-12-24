@@ -20,6 +20,7 @@ from app.core.errors import register_exception_handlers
 from app.core.logging import client_ip_ctx, configure_logging, request_id_ctx
 from app.core.rate_limit import client_ip
 from app.core.redis import close_redis, init_redis, ping_redis
+from app.services.background import start_background_tasks, stop_background_tasks
 from app.services.init_db import bootstrap
 
 logger = logging.getLogger("app")
@@ -31,8 +32,15 @@ async def lifespan(app: FastAPI):
     logger.info("启动 %s %s（环境：%s）", settings.PROJECT_NAME, settings.VERSION, settings.APP_ENV)
     await init_redis()
     await bootstrap()
-    yield
-    await close_redis()
+    # E-mail worker + reminder/digest scheduler. Both are idempotent and gated by
+    # EMAIL_WORKER_ENABLED / SCHEDULER_ENABLED; the loops take a Redis lock so the
+    # two gunicorn workers do not run the same job twice.
+    await start_background_tasks()
+    try:
+        yield
+    finally:
+        await stop_background_tasks()
+        await close_redis()
     logger.info("服务已停止")
 
 
@@ -94,6 +102,10 @@ def create_app() -> FastAPI:
 
     os.makedirs(settings.STATIC_DIR, exist_ok=True)
     app.mount("/static", StaticFiles(directory=settings.STATIC_DIR), name="static")
+
+    # Private attachments (invoices, contracts, photos). Never mounted: they are
+    # only reachable through an authenticated endpoint that re-checks data scope.
+    os.makedirs(settings.ATTACHMENT_DIR, exist_ok=True)
 
     from fastapi import Depends
 

@@ -277,9 +277,18 @@ class AssetResponse(AssetBase):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
+    purchase_request_id: int | None = None
+    assigned_at: datetime | None = None
+    scrapped_at: datetime | None = None
+    last_stocktake_at: datetime | None = None
     created_at: datetime
     updated_at: datetime | None = None
     deleted_at: datetime | None = None
+    # Display names resolved by the endpoint (v3.1) so the UI never shows raw ids.
+    assigned_user_name: str | None = None
+    department_name: str | None = None
+    category_name: str | None = None
+    supplier_name: str | None = None
 
     @field_serializer("purchase_price", "salvage_rate")
     def _serialize_money(self, value: Decimal | None) -> float | None:
@@ -356,6 +365,32 @@ class PurchaseActionRequest(BaseModel):
     actual_price: Money | None = Field(default=None, ge=0, max_digits=14, decimal_places=2)
 
 
+class PurchaseAssetSummary(BaseModel):
+    """One asset created from a purchase request (入库后生成的资产摘要)."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+    asset_code: str
+    status: AssetStatus
+    purchase_date: date | None = None
+    purchase_price: Money | None = Field(default=None, max_digits=14, decimal_places=2)
+
+    @field_serializer("purchase_price")
+    def _serialize_money(self, value: Decimal | None) -> float | None:
+        return _money_out(value)
+
+
+# ============ Depreciation snapshots ============
+class DepreciationSnapshotRequest(BaseModel):
+    period: str = Field(
+        ...,
+        pattern=r"^\d{4}-(0[1-9]|1[0-2])$",
+        description="快照期间 YYYY-MM",
+    )
+
+
 # ============ Dashboard ============
 class DashboardStats(BaseModel):
     total_assets: int
@@ -395,6 +430,8 @@ class AssetTransferLogBase(BaseModel):
     to_department_id: int | None = None
     transfer_type: TransferType
     reason: str | None = Field(default=None, max_length=500)
+    expected_return_date: date | None = None
+    returned_at: datetime | None = None
 
 
 class AssetTransferLogCreate(AssetTransferLogBase):
@@ -419,4 +456,7 @@ class AssetTransferRequest(BaseModel):
     asset_id: int
     to_user_id: int | None = None
     to_department_id: int | None = None
+    # When omitted the legacy meaning applies: a plain transfer (状态不变).
+    transfer_type: TransferType | None = None
+    expected_return_date: date | None = None
     reason: str | None = Field(default=None, max_length=500)

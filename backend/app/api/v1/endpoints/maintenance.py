@@ -17,8 +17,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.auth import get_current_active_user, get_permission_context
 from app.core.database import get_db
 from app.core.rbac import PermissionContext, asset_scope_condition, ensure_asset_visible
-from app.models import Asset, User
+from app.models import Asset, AssetStatus, User
 from app.models.maintenance_log import AssetMaintenanceLog
+from app.services.asset_state import STATUS_LABELS, ensure_transition
 from app.services.audit_service import log_action
 
 router = APIRouter(prefix="/asset-maintenance-logs", tags=["维保记录"])
@@ -191,6 +192,27 @@ async def create_maintenance_log(
     db.add(log)
     await db.flush()
 
+    # 维保开始：闲置/使用中的资产自动转入维护中（其余状态保持不变，不阻断维保登记）。
+    if asset.status in (AssetStatus.IDLE, AssetStatus.IN_USE):
+        previous_status = asset.status
+        ensure_transition(previous_status, AssetStatus.MAINTENANCE)
+        asset.status = AssetStatus.MAINTENANCE
+        await log_action(
+            db,
+            biz_type="assets",
+            biz_id=asset.id,
+            action="STATUS_CHANGE",
+            actor=current_user,
+            before={"status": previous_status.value},
+            after={
+                "status": AssetStatus.MAINTENANCE.value,
+                "reason": "登记维保记录自动转入维护中",
+                "maintenance_log_id": log.id,
+            },
+            asset_code=asset.asset_code,
+            summary=f"资产转入维护中：{asset.name}",
+        )
+
     await log_action(
         db,
         biz_type=_BIZ_TYPE,
@@ -261,6 +283,23 @@ async def delete_maintenance_log(
 
     before = _log_snapshot(log)
     await db.delete(log)
+
+    # 该资产已没有任何维保记录：从维护中恢复为使用中（有使用人）或闲置（无使用人）。
+    remaining = int(
+        await db.scalar(
+            select(func.count(AssetMaintenanceLog.id)).where(
+                AssetMaintenanceLog.asset_id == log.asset_id,
+                AssetMaintenanceLog.id != log_id,
+            )
+        )
+        or 0
+    )
+    restore_to: AssetStatus | None = None
+    if asset.deleted_at is None and remaining == 0 and asset.status == AssetStatus.MAINTENANCE:
+        restore_to = AssetStatus.IN_USE if asset.assigned_to is not None else AssetStatus.IDLE
+        ensure_transition(asset.status, restore_to)
+        asset.status = restore_to
+
     await log_action(
         db,
         biz_type=_BIZ_TYPE,
@@ -272,5 +311,21 @@ async def delete_maintenance_log(
         asset_code=asset.asset_code,
         summary=f"删除维保记录：{asset.name}（{before.get('maintenance_type')}）",
     )
+    if restore_to is not None:
+        await log_action(
+            db,
+            biz_type="assets",
+            biz_id=asset.id,
+            action="STATUS_CHANGE",
+            actor=current_user,
+            before={"status": AssetStatus.MAINTENANCE.value},
+            after={
+                "status": restore_to.value,
+                "reason": "维保记录已全部删除，自动恢复状态",
+                "had_assignee": asset.assigned_to is not None,
+            },
+            asset_code=asset.asset_code,
+            summary=f"维保结束，资产状态自动恢复为{STATUS_LABELS[restore_to]}：{asset.name}",
+        )
     await db.commit()
     return {"message": "删除成功"}

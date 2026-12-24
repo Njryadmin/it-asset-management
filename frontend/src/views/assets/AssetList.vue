@@ -6,21 +6,8 @@
           <div class="header-left">
             <h3 class="page-title">资产管理</h3>
             <span class="item-count">共 {{ assetStore.total }} 条</span>
-            <el-tag v-if="selectedAssets.length > 0" type="primary" size="small" class="selection-tag">
-              已选择 {{ selectedAssets.length }} 项
-            </el-tag>
           </div>
-          <div class="header-actions" v-if="selectedAssets.length > 0">
-            <el-button v-if="has('assets:delete')" type="danger" :loading="batchDeleting" :disabled="batchDeleting" @click="handleBatchDelete">
-              <el-icon><Delete /></el-icon>
-              批量删除 ({{ selectedAssets.length }})
-            </el-button>
-            <el-button v-if="has('assets:assign')" type="warning" @click="showBatchTransferDialog = true">
-              <el-icon><RefreshRight /></el-icon>
-              批量转移
-            </el-button>
-          </div>
-          <div class="header-actions" v-else>
+          <div class="header-actions">
             <el-button @click="showFilterDrawer = true">
               <el-icon><Filter /></el-icon>
               筛选
@@ -121,11 +108,59 @@
         <el-tag v-if="assetStore.params.region" closable @close="clearRegion">
           地区: {{ assetStore.params.region }}
         </el-tag>
+        <el-tag v-if="assetStore.params.department_id" closable @close="clearDepartment">
+          部门: {{ getDepartmentName(assetStore.params.department_id) }}
+        </el-tag>
+        <el-tag v-if="assetStore.params.assigned_to" closable @close="clearAssignedTo">
+          使用人: {{ userMap[assetStore.params.assigned_to] || `#${assetStore.params.assigned_to}` }}
+        </el-tag>
+        <el-tag v-if="assetStore.params.missing" closable @close="clearMissing">
+          {{ missingLabel }}
+        </el-tag>
+        <el-tag v-if="assetStore.params.idle_days" closable @close="clearIdleDays">
+          闲置超过 {{ assetStore.params.idle_days }} 天
+        </el-tag>
         <el-button text type="primary" @click="resetFilters">清除全部</el-button>
       </div>
 
+      <!-- 批量操作工具条：勾选后出现，头部原有按钮保持可见 -->
+      <div v-if="selectedAssets.length > 0" class="batch-toolbar">
+        <span class="batch-info">已选 {{ selectedAssets.length }} 项</span>
+        <div class="batch-actions">
+          <el-button
+            v-if="has('assets:delete')"
+            type="danger"
+            size="small"
+            :loading="batchDeleting"
+            :disabled="batchDeleting"
+            @click="handleBatchDelete"
+          >
+            <el-icon><Delete /></el-icon>
+            批量删除
+          </el-button>
+          <el-button
+            v-if="has('assets:assign')"
+            type="warning"
+            size="small"
+            :disabled="batchDeleting"
+            @click="openBatchTransferDialog"
+          >
+            <el-icon><RefreshRight /></el-icon>
+            批量转移
+          </el-button>
+          <el-button size="small" :disabled="batchDeleting" @click="clearSelection">取消选择</el-button>
+        </div>
+      </div>
+
       <!-- Table -->
-      <el-table :data="assetStore.assets" v-loading="assetStore.loading" style="width: 100%" class="data-table" @selection-change="handleSelectionChange">
+      <el-table
+        ref="tableRef"
+        :data="assetStore.assets"
+        v-loading="assetStore.loading"
+        style="width: 100%"
+        class="data-table"
+        @selection-change="handleSelectionChange"
+      >
         <el-table-column type="selection" width="45" />
         <template v-for="col in columns" :key="col.key">
           <el-table-column v-if="col.visible && col.key === 'name'" prop="name" label="资产名称" min-width="150">
@@ -134,25 +169,27 @@
             </template>
           </el-table-column>
           <el-table-column v-if="col.visible && col.key === 'assetCode'" prop="assetCode" label="资产编号" width="140" />
-          <el-table-column v-if="col.visible && col.key === 'serialNumber'" prop="serialNumber" label="序列号" width="140" />
+          <el-table-column v-if="col.visible && col.key === 'serialNumber'" prop="serialNumber" label="序列号" width="140">
+            <template #default="{ row }">{{ dash(row.serialNumber) }}</template>
+          </el-table-column>
           <el-table-column v-if="col.visible && col.key === 'category'" prop="categoryId" label="分类" width="120">
             <template #default="{ row }">
-              {{ getCategoryName(row.categoryId) }}
+              {{ categoryDisplay(row) }}
             </template>
           </el-table-column>
           <el-table-column v-if="col.visible && col.key === 'supplier'" prop="supplierId" label="供应商" width="120">
             <template #default="{ row }">
-              {{ getSupplierName(row.supplierId) }}
+              {{ supplierDisplay(row) }}
             </template>
           </el-table-column>
           <el-table-column v-if="col.visible && col.key === 'department'" prop="departmentId" label="部门" width="120">
             <template #default="{ row }">
-              {{ getDepartmentName(row.departmentId) }}
+              {{ departmentDisplay(row) }}
             </template>
           </el-table-column>
           <el-table-column v-if="col.visible && col.key === 'assignedTo'" prop="assignedTo" label="使用人" width="100">
             <template #default="{ row }">
-              {{ row.assignedTo || '-' }}
+              {{ assignedUserDisplay(row) }}
             </template>
           </el-table-column>
           <el-table-column v-if="col.visible && col.key === 'status'" prop="status" label="状态" width="100">
@@ -160,23 +197,27 @@
               <el-tag :type="statusTagType(row.status)">{{ statusLabel(row.status) }}</el-tag>
             </template>
           </el-table-column>
-          <el-table-column v-if="col.visible && col.key === 'purchasePrice'" prop="purchasePrice" label="购买价格" width="100">
+          <el-table-column v-if="col.visible && col.key === 'purchasePrice'" prop="purchasePrice" label="购买价格" width="110">
             <template #default="{ row }">
-              {{ row.purchasePrice ? `¥${row.purchasePrice}` : '-' }}
+              {{ formatMoney(row.purchasePrice) }}
             </template>
           </el-table-column>
           <el-table-column v-if="col.visible && col.key === 'purchaseDate'" prop="purchaseDate" label="购买日期" width="120">
             <template #default="{ row }">
-              {{ row.purchaseDate ? dayjs(row.purchaseDate).format('YYYY-MM-DD') : '-' }}
+              {{ row.purchaseDate ? dayjs(row.purchaseDate).format('YYYY-MM-DD') : '—' }}
             </template>
           </el-table-column>
           <el-table-column v-if="col.visible && col.key === 'warrantyExpireDate'" prop="warrantyExpireDate" label="保修到期" width="120">
             <template #default="{ row }">
-              {{ row.warrantyExpireDate ? dayjs(row.warrantyExpireDate).format('YYYY-MM-DD') : '-' }}
+              {{ row.warrantyExpireDate ? dayjs(row.warrantyExpireDate).format('YYYY-MM-DD') : '—' }}
             </template>
           </el-table-column>
-          <el-table-column v-if="col.visible && col.key === 'description'" prop="description" label="备注" min-width="150" show-overflow-tooltip />
-          <el-table-column v-if="col.visible && col.key === 'region'" prop="region" label="地区" width="120" />
+          <el-table-column v-if="col.visible && col.key === 'description'" prop="description" label="备注" min-width="150" show-overflow-tooltip>
+            <template #default="{ row }">{{ dash(row.description) }}</template>
+          </el-table-column>
+          <el-table-column v-if="col.visible && col.key === 'region'" prop="region" label="地区" width="120">
+            <template #default="{ row }">{{ dash(row.region) }}</template>
+          </el-table-column>
           <el-table-column v-if="col.visible && col.key === 'createdAt'" prop="createdAt" label="添加时间" width="160">
             <template #default="{ row }">
               {{ dayjs(row.createdAt).format('YYYY-MM-DD HH:mm') }}
@@ -213,14 +254,24 @@
             </div>
           </template>
         </el-table-column>
+        <template #empty>
+          <el-empty
+            :description="hasActiveFilters ? '没有符合筛选条件的资产' : '暂无资产数据'"
+            :image-size="80"
+          >
+            <el-button v-if="hasActiveFilters" type="primary" @click="resetFilters">清空筛选</el-button>
+          </el-empty>
+        </template>
       </el-table>
 
       <div class="pagination-wrapper">
         <el-pagination
           v-model:current-page="assetStore.params.page"
-          :page-size="assetStore.params.page_size"
+          v-model:page-size="assetStore.params.page_size"
           :total="assetStore.total"
-          layout="total, prev, pager, next"
+          :page-sizes="[10, 20, 50, 100]"
+          layout="total, sizes, prev, pager, next"
+          @size-change="handleSizeChange"
           @current-change="handlePageChange"
         />
       </div>
@@ -295,13 +346,27 @@
   <el-dialog v-model="showBatchTransferDialog" title="批量转移资产" width="min(92vw, 500px)" class="custom-dialog">
     <el-form :model="batchTransferForm" label-width="100px">
       <el-form-item label="目标部门">
-        <el-select v-model="batchTransferForm.departmentId" placeholder="选择部门" clearable filterable>
+        <el-select v-model="batchTransferForm.departmentId" placeholder="选择部门" clearable filterable style="width: 100%">
           <el-option v-for="dept in departmentStore.departments" :key="dept.id" :label="dept.name" :value="dept.id" />
         </el-select>
       </el-form-item>
       <el-form-item label="目标使用人">
-        <el-select v-model="batchTransferForm.userId" placeholder="选择使用人" clearable filterable>
-          <el-option v-for="user in userStore.users" :key="user.id" :label="user.fullName || user.username" :value="user.id" />
+        <el-select
+          v-model="batchTransferForm.userId"
+          placeholder="输入姓名搜索使用人"
+          clearable
+          filterable
+          remote
+          :remote-method="searchBatchUsers"
+          :loading="batchUserLoading"
+          style="width: 100%"
+        >
+          <el-option
+            v-for="user in batchUserOptions"
+            :key="user.id"
+            :label="userLabel(user)"
+            :value="user.id"
+          />
         </el-select>
       </el-form-item>
       <el-form-item label="转移原因">
@@ -309,25 +374,27 @@
       </el-form-item>
     </el-form>
     <template #footer>
-      <el-button @click="showBatchTransferDialog = false">取消</el-button>
-      <el-button type="primary" @click="confirmBatchTransfer" :loading="batchTransferLoading">确认转移</el-button>
+      <el-button :disabled="batchTransferLoading" @click="showBatchTransferDialog = false">取消</el-button>
+      <el-button type="primary" :loading="batchTransferLoading" :disabled="batchTransferLoading" @click="confirmBatchTransfer">确认转移</el-button>
     </template>
   </el-dialog>
 
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, onMounted } from 'vue'
-import { useRouter } from 'vue-router'
+import { ref, reactive, computed, onMounted, onBeforeUnmount } from 'vue'
+import { useRouter, useRoute } from 'vue-router'
 import { useAssetStore } from '@/stores/assets'
 import { useAuthStore } from '@/stores/auth'
 import { useDepartmentStore } from '@/stores/departments'
-import { useUserStore } from '@/stores/users'
 import { usePermissions } from '@/composables/usePermissions'
 import { assetsApi } from '@/api/assets'
+import { usersApi } from '@/api/users'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import type { TableInstance } from 'element-plus'
 import { useColumnSettings } from '@/composables/useColumnSettings'
 import type { ColumnOption } from '@/composables/useColumnSettings'
+import type { User } from '@/types'
 import type { Asset } from '@/types'
 import { IMPORT_ACCEPT, IMPORT_EXTS, IMPORT_MAX_SIZE, validateUploadFile } from '@/utils/upload'
 import dayjs from 'dayjs'
@@ -361,10 +428,10 @@ const {
 } = useColumnSettings('asset-columns', defaultColumns)
 
 const router = useRouter()
+const route = useRoute()
 const assetStore = useAssetStore()
 const authStore = useAuthStore()
 const departmentStore = useDepartmentStore()
-const userStore = useUserStore()
 const { has } = usePermissions()
 const importUrl = '/api/v1/assets/import'
 const uploadRef = ref()
@@ -374,6 +441,7 @@ const importing = ref(false)
 const exporting = ref(false)
 const batchDeleting = ref(false)
 const selectedAssets = ref<Asset[]>([])
+const tableRef = ref<TableInstance>()
 const showBatchTransferDialog = ref(false)
 const batchTransferLoading = ref(false)
 const batchTransferForm = reactive({
@@ -382,8 +450,6 @@ const batchTransferForm = reactive({
   reason: ''
 })
 const showFilterDrawer = ref(false)
-
-// Legacy reference - table now uses 'columns' from composable
 
 const tempParams = reactive({
   keyword: '',
@@ -422,8 +488,61 @@ const flatDepartments = computed(() => {
 })
 
 const hasActiveFilters = computed(() => {
-  return assetStore.params.keyword || assetStore.params.category_id || assetStore.params.status || assetStore.params.department_id || assetStore.params.region
+  return Boolean(
+    assetStore.params.keyword ||
+    assetStore.params.category_id ||
+    assetStore.params.status ||
+    assetStore.params.department_id ||
+    assetStore.params.region ||
+    assetStore.params.assigned_to ||
+    assetStore.params.missing ||
+    assetStore.params.idle_days
+  )
 })
+
+// 智能助手建议卡 / 提醒中心跳转带来的「数据质量」筛选
+const MISSING_LABELS: Record<string, string> = {
+  serialnumber: '缺少序列号',
+  purchasedate: '缺少购入日期',
+  assignedto: '没有使用人'
+}
+
+const missingLabel = computed(() => {
+  const raw = assetStore.params.missing || ''
+  return MISSING_LABELS[raw.replace(/_/g, '').toLowerCase()] || raw
+})
+
+function applyRouteQueryFilters() {
+  const query = route.query as Record<string, unknown>
+  const first = (value: unknown): string => {
+    if (Array.isArray(value)) return value.length ? String(value[0]) : ''
+    return value === undefined || value === null ? '' : String(value)
+  }
+  const toInt = (value: unknown): number | undefined => {
+    const text = first(value).trim()
+    if (!text) return undefined
+    const parsed = Number(text)
+    return Number.isFinite(parsed) ? Math.trunc(parsed) : undefined
+  }
+
+  const keyword = first(query.keyword).trim()
+  const status = first(query.status).trim()
+  const region = first(query.region).trim()
+  const missing = first(query.missing).trim()
+  const departmentId = toInt(query.department_id ?? query.departmentId)
+  const categoryId = toInt(query.category_id ?? query.categoryId)
+  const assignedTo = toInt(query.assigned_to ?? query.assignedTo)
+  const idleDays = toInt(query.idle_days ?? query.idleDays)
+
+  if (keyword) assetStore.params.keyword = keyword
+  if (status) assetStore.params.status = status
+  if (region) assetStore.params.region = region
+  if (missing) assetStore.params.missing = missing
+  if (departmentId !== undefined) assetStore.params.department_id = departmentId
+  if (categoryId !== undefined) assetStore.params.category_id = categoryId
+  if (assignedTo !== undefined) assetStore.params.assigned_to = assignedTo
+  if (idleDays !== undefined) assetStore.params.idle_days = idleDays
+}
 
 const statusMap: Record<string, string> = {
   in_use: '使用中',
@@ -448,8 +567,96 @@ function statusTagType(status: string) {
   return map[status] || 'info'
 }
 
+function dash(value: unknown): string {
+  if (value === null || value === undefined) return '—'
+  const text = String(value).trim()
+  return text === '' ? '—' : text
+}
+
+function formatMoney(value: number | string | null | undefined): string {
+  if (value == null || value === '') return '—'
+  const num = Number(value)
+  if (Number.isNaN(num)) return '—'
+  return `¥${num.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+}
+
+// ───────────────────────── 名称解析（优先后端新字段 → 本地映射表 → 最后才显示 ID） ─────────────────────────
+
+type AssetRow = Asset & {
+  assignedUserName?: string | null
+  departmentName?: string | null
+  categoryName?: string | null
+  supplierName?: string | null
+}
+
+const userMap = ref<Record<number, string>>({})
+
+function userLabel(user: User): string {
+  return user.fullName || user.username || `用户 #${user.id}`
+}
+
+function makeUserOption(id: number, name?: string | null): User {
+  return {
+    id,
+    username: '',
+    email: '',
+    fullName: name || `用户 #${id}`,
+    isActive: true,
+    isSuperuser: false,
+    createdAt: ''
+  }
+}
+
+function assignedUserDisplay(row: AssetRow): string {
+  if (row.assignedUserName) return row.assignedUserName
+  const id = row.assignedTo
+  if (id == null) return '—'
+  return userMap.value[id] || String(id)
+}
+
+function departmentDisplay(row: AssetRow): string {
+  if (row.departmentName) return row.departmentName
+  const id = row.departmentId
+  if (id == null) return '—'
+  return flatDepartments.value.find(d => d.id === id)?.name || String(id)
+}
+
+function categoryDisplay(row: AssetRow): string {
+  if (row.categoryName) return row.categoryName
+  const id = row.categoryId
+  if (id == null) return '—'
+  return flatCategories.value.find(c => c.id === id)?.name || String(id)
+}
+
+function supplierDisplay(row: AssetRow): string {
+  if (row.supplierName) return row.supplierName
+  const id = row.supplierId
+  if (id == null) return '—'
+  return assetStore.suppliers.find(s => s.id === id)?.name || String(id)
+}
+
+/** 本地用户映射表（用于后端未返回 assignedUserName 时的兜底） */
+async function loadUserMap() {
+  if (!has('users:read')) return
+  try {
+    const res = await usersApi.list({ page: 1, page_size: 100 })
+    const map: Record<number, string> = {}
+    for (const user of res.data.items || []) {
+      map[user.id] = userLabel(user)
+    }
+    userMap.value = map
+  } catch {
+    // 映射缺失时列表回退显示 ID
+  }
+}
+
 function handleSelectionChange(selection: Asset[]) {
   selectedAssets.value = selection
+}
+
+function clearSelection() {
+  tableRef.value?.clearSelection()
+  selectedAssets.value = []
 }
 
 // Backend caps batch operations at 500 ids per request
@@ -458,6 +665,7 @@ const MAX_BATCH_SIZE = 500
 async function handleBatchDelete() {
   if (batchDeleting.value) return
   const count = selectedAssets.value.length
+  if (count === 0) return
   if (count > MAX_BATCH_SIZE) {
     ElMessage.warning(`单次最多删除 ${MAX_BATCH_SIZE} 项资产，请减少选择数量`)
     return
@@ -476,7 +684,7 @@ async function handleBatchDelete() {
     const ids = selectedAssets.value.map(a => a.id)
     await assetsApi.batchDelete(ids)
     ElMessage.success(`成功删除 ${count} 项资产`)
-    selectedAssets.value = []
+    clearSelection()
     await assetStore.fetchAssets()
   } catch {
     // Toast handled by the request interceptor
@@ -485,8 +693,71 @@ async function handleBatchDelete() {
   }
 }
 
+// ───────────────────────── 批量转移：目标使用人远程搜索 ─────────────────────────
+
+const batchUsers = ref<User[]>([])
+const batchUserLoading = ref(false)
+const batchUserLabels = ref<Record<number, string>>({})
+let batchUserTimer: ReturnType<typeof setTimeout> | null = null
+let batchUserSeq = 0
+
+const batchUserOptions = computed<User[]>(() => {
+  const list = [...batchUsers.value]
+  const current = batchTransferForm.userId
+  if (current != null && !list.some(u => u.id === current)) {
+    list.unshift(makeUserOption(current, batchUserLabels.value[current]))
+  }
+  return list
+})
+
+function openBatchTransferDialog() {
+  showBatchTransferDialog.value = true
+  if (batchUsers.value.length === 0) {
+    loadBatchUsers('')
+  }
+}
+
+async function loadBatchUsers(keyword: string) {
+  if (!has('users:read')) {
+    batchUsers.value = []
+    return
+  }
+  const seq = ++batchUserSeq
+  batchUserLoading.value = true
+  try {
+    const res = await usersApi.list({
+      page: 1,
+      page_size: 20,
+      keyword: keyword || undefined
+    })
+    if (seq !== batchUserSeq) return
+    const items = res.data.items || []
+    batchUsers.value = items
+    const labels = { ...batchUserLabels.value }
+    for (const user of items) {
+      labels[user.id] = userLabel(user)
+    }
+    batchUserLabels.value = labels
+  } catch {
+    if (seq === batchUserSeq) batchUsers.value = []
+  } finally {
+    if (seq === batchUserSeq) batchUserLoading.value = false
+  }
+}
+
+function searchBatchUsers(keyword: string) {
+  if (batchUserTimer) clearTimeout(batchUserTimer)
+  batchUserTimer = setTimeout(() => {
+    loadBatchUsers((keyword || '').trim())
+  }, 300)
+}
+
 async function confirmBatchTransfer() {
   if (batchTransferLoading.value) return
+  if (selectedAssets.value.length === 0) {
+    ElMessage.warning('请先勾选要转移的资产')
+    return
+  }
   if (selectedAssets.value.length > MAX_BATCH_SIZE) {
     ElMessage.warning(`单次最多转移 ${MAX_BATCH_SIZE} 项资产，请减少选择数量`)
     return
@@ -506,7 +777,7 @@ async function confirmBatchTransfer() {
     })
     ElMessage.success(`成功转移 ${ids.length} 项资产`)
     showBatchTransferDialog.value = false
-    selectedAssets.value = []
+    clearSelection()
     batchTransferForm.departmentId = null
     batchTransferForm.userId = null
     batchTransferForm.reason = ''
@@ -524,21 +795,15 @@ function createAsset() {
 }
 
 function getCategoryName(id: number | null) {
-  if (!id) return '-'
+  if (!id) return '—'
   const cat = flatCategories.value.find(c => c.id === id)
-  return cat?.name || '-'
-}
-
-function getSupplierName(id: number | null) {
-  if (!id) return '-'
-  const sup = assetStore.suppliers.find(s => s.id === id)
-  return sup?.name || '-'
+  return cat?.name || '—'
 }
 
 function getDepartmentName(id: number | null) {
-  if (!id) return '-'
+  if (!id) return '—'
   const dept = flatDepartments.value.find(d => d.id === id)
-  return dept?.name || '-'
+  return dept?.name || `#${id}`
 }
 
 async function search() {
@@ -553,6 +818,12 @@ async function reset() {
 
 async function handlePageChange(page: number) {
   assetStore.params.page = page
+  await assetStore.fetchAssets()
+}
+
+async function handleSizeChange(size: number) {
+  assetStore.params.page_size = size
+  assetStore.params.page = 1
   await assetStore.fetchAssets()
 }
 
@@ -599,6 +870,26 @@ function clearRegion() {
   search()
 }
 
+function clearDepartment() {
+  assetStore.params.department_id = undefined
+  search()
+}
+
+function clearAssignedTo() {
+  assetStore.params.assigned_to = undefined
+  search()
+}
+
+function clearMissing() {
+  assetStore.params.missing = ''
+  search()
+}
+
+function clearIdleDays() {
+  assetStore.params.idle_days = undefined
+  search()
+}
+
 function resetFilters() {
   reset()
 }
@@ -634,6 +925,9 @@ async function handleExport(command: string) {
       if (assetStore.params.status) params.status = assetStore.params.status
       if (assetStore.params.department_id) params.department_id = assetStore.params.department_id
       if (assetStore.params.region) params.region = assetStore.params.region
+      if (assetStore.params.assigned_to) params.assigned_to = assetStore.params.assigned_to
+      if (assetStore.params.missing) params.missing = assetStore.params.missing
+      if (assetStore.params.idle_days) params.idle_days = assetStore.params.idle_days
       filename = `assets_filtered_${dayjs().format('YYYYMMDD_HHmmss')}`
     }
 
@@ -704,18 +998,22 @@ function downloadTemplate() {
 }
 
 onMounted(async () => {
+  // 智能助手「去处理」/ 提醒中心跳转带来的筛选条件先落到 store，再拉列表
+  applyRouteQueryFilters()
   // Option lists are permission-gated: never call endpoints the user cannot read
   const tasks: Promise<any>[] = [
     assetStore.fetchOptions().catch(() => {}),
-    assetStore.fetchAssets().catch(() => {})
+    assetStore.fetchAssets().catch(() => {}),
+    loadUserMap()
   ]
   if (has('departments:read')) {
     tasks.push(departmentStore.fetchDepartments().catch(() => {}))
   }
-  if (has('users:read')) {
-    tasks.push(userStore.fetchUsers().catch(() => {}))
-  }
   await Promise.all(tasks)
+})
+
+onBeforeUnmount(() => {
+  if (batchUserTimer) clearTimeout(batchUserTimer)
 })
 </script>
 
@@ -724,6 +1022,12 @@ onMounted(async () => {
   max-width: 1400px;
   margin: 0 auto;
   padding: 0;
+}
+
+.asset-list {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
 }
 
 .main-card {
@@ -786,6 +1090,31 @@ onMounted(async () => {
   align-items: center;
 }
 
+.batch-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  border-radius: 8px;
+  background: var(--el-fill-color-light);
+  border: 1px solid var(--el-border-color-lighter);
+}
+
+.batch-info {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.batch-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 .data-table {
   border-radius: 0;
   overflow-x: auto;
@@ -801,6 +1130,13 @@ onMounted(async () => {
   justify-content: flex-end;
   flex-wrap: wrap;
   gap: 8px;
+  max-width: 100%;
+}
+
+.pagination-wrapper :deep(.el-pagination) {
+  flex-wrap: wrap;
+  row-gap: 8px;
+  max-width: 100%;
 }
 
 .drawer-footer {
@@ -899,15 +1235,51 @@ onMounted(async () => {
 
 /* ── Tablet ── */
 @media (max-width: 1024px) {
-  .asset-list-page { padding: 14px; }
+  .asset-list { padding: 14px; }
 }
 /* ── Small Mobile ── */
 @media (max-width: 480px) {
-  .asset-list-page { padding: 8px; }
+  .asset-list { padding: 8px; }
   .card-header { flex-direction: column; align-items: flex-start; gap: 8px; }
+  .header-actions { width: 100%; }
+  .header-actions .el-button { max-width: 100%; }
   .search-bar { flex-wrap: wrap; gap: 8px; }
-  .search-input { width: 100%; min-width: 0; }
-  .pagination { justify-content: center; flex-wrap: wrap; gap: 8px; }
+  .search-input { width: 100%; min-width: 0; max-width: 100%; }
+  .batch-toolbar { flex-direction: column; align-items: flex-start; }
+  .batch-actions { width: 100%; }
+  .batch-actions .el-button { flex: 1 1 auto; max-width: 100%; }
+  .pagination-wrapper { justify-content: center; }
+}
+
+/* ── Mobile (≤768px): 不出现横向滚动条，按钮不溢出 ── */
+@media (max-width: 768px) {
+  .asset-list {
+    padding: 10px;
+    overflow-x: hidden;
+  }
+  .main-card :deep(.el-card__body) {
+    padding: 12px;
+    overflow-x: hidden;
+  }
+  .header-actions {
+    width: 100%;
+    justify-content: flex-start;
+  }
+  .header-actions .el-button {
+    margin-left: 0;
+    max-width: 100%;
+  }
+  .pagination-wrapper {
+    justify-content: center;
+  }
+  .pagination-wrapper :deep(.el-pagination) {
+    justify-content: center;
+    row-gap: 8px;
+    font-size: 13px;
+  }
+  .pagination-wrapper :deep(.el-pagination__sizes) {
+    margin-right: 0;
+  }
 }
 
 </style>

@@ -190,6 +190,66 @@ RULES: tuple[Rule, ...] = tuple(
         ("PUT", f"{_P}/settings/password", AUTHENTICATED),
         ("POST", f"{_P}/settings/upload-logo", "settings:write"),
         ("POST", f"{_P}/settings/upload-favicon", "settings:write"),
+
+        # ---------- asset status machine ----------
+        ("GET", f"{_P}/asset-status/transitions", AUTHENTICATED),
+
+        # ---------- asset attachments ----------
+        ("GET", f"{_P}/assets/{{asset_id}}/attachments", "attachments:read"),
+        ("POST", f"{_P}/assets/{{asset_id}}/attachments", "attachments:write"),
+        ("GET", f"{_P}/attachments/{{attachment_id}}/download", "attachments:read"),
+        ("DELETE", f"{_P}/attachments/{{attachment_id}}", "attachments:write"),
+
+        # ---------- purchase -> assets ----------
+        ("GET", f"{_P}/purchase-requests/{{request_id}}/assets", "purchases:read"),
+
+        # ---------- disposals ----------
+        ("GET", f"{_P}/disposals", "disposals:read"),
+        ("POST", f"{_P}/disposals", "disposals:write"),
+        ("GET", f"{_P}/disposals/{{disposal_id}}", "disposals:read"),
+        ("POST", f"{_P}/disposals/{{disposal_id}}/approve", "disposals:approve"),
+        ("POST", f"{_P}/disposals/{{disposal_id}}/reject", "disposals:approve"),
+        ("POST", f"{_P}/disposals/{{disposal_id}}/complete", "disposals:write"),
+
+        # ---------- stocktakes ----------
+        ("GET", f"{_P}/stocktakes", "stocktakes:read"),
+        ("POST", f"{_P}/stocktakes", "stocktakes:write"),
+        ("GET", f"{_P}/stocktakes/{{stocktake_id}}", "stocktakes:read"),
+        ("GET", f"{_P}/stocktakes/{{stocktake_id}}/items", "stocktakes:read"),
+        ("PUT", f"{_P}/stocktakes/{{stocktake_id}}/items/{{item_id}}", "stocktakes:write"),
+        ("POST", f"{_P}/stocktakes/{{stocktake_id}}/start", "stocktakes:write"),
+        ("POST", f"{_P}/stocktakes/{{stocktake_id}}/complete", "stocktakes:write"),
+        ("POST", f"{_P}/stocktakes/{{stocktake_id}}/cancel", "stocktakes:write"),
+
+        # ---------- transfers (overdue returns) ----------
+        ("GET", f"{_P}/asset-transfers/overdue", "transfers:read"),
+
+        # ---------- depreciation snapshots ----------
+        ("POST", f"{_P}/depreciation/snapshots", "depreciation:write"),
+        ("GET", f"{_P}/depreciation/snapshots", "depreciation:read"),
+        ("GET", f"{_P}/depreciation/snapshots/export", "depreciation:read"),
+
+        # ---------- reminder centre & global search ----------
+        ("GET", f"{_P}/reminders/center", AUTHENTICATED),
+        ("GET", f"{_P}/search", AUTHENTICATED),
+
+        # ---------- notifications ----------
+        ("GET", f"{_P}/notifications/settings", "notifications:read"),
+        ("PUT", f"{_P}/notifications/settings", "notifications:write"),
+        ("POST", f"{_P}/notifications/test", "notifications:write"),
+        ("GET", f"{_P}/notifications/outbox", "notifications:read"),
+        ("POST", f"{_P}/notifications/digest", "notifications:write"),
+        ("GET", f"{_P}/notifications/templates", "notifications:read"),
+
+        # ---------- AI assistant ----------
+        ("POST", f"{_P}/ai/ask", "ai:use"),
+        ("GET", f"{_P}/ai/suggestions", "ai:use"),
+        ("GET", f"{_P}/ai/examples", "ai:use"),
+        ("POST", f"{_P}/ai/import/analyze", "assets:import"),
+        ("POST", f"{_P}/ai/import/commit", "assets:import"),
+        ("POST", f"{_P}/ai/export/plan", "assets:export"),
+        ("GET", f"{_P}/ai/config", "settings:read"),
+        ("PUT", f"{_P}/ai/config", "settings:write"),
     ]
 )
 # fmt: on

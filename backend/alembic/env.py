@@ -29,6 +29,19 @@ if config.config_file_name is not None:
 target_metadata = Base.metadata
 
 
+def include_object(object_, name, type_, reflected, compare_to) -> bool:
+    """Hide objects that migrations create with raw SQL.
+
+    The `pg_trgm` GIN indexes are built inside a `DO $$ ... $$` block because
+    SQLAlchemy cannot express `USING gin (col gin_trgm_ops)` and the extension may
+    be missing. They are therefore invisible to the model metadata, and without
+    this filter `alembic check` would report them as "removed" on every run.
+    """
+    if type_ == "index" and name and name.endswith("_trgm"):
+        return False
+    return True
+
+
 def run_migrations_offline() -> None:
     context.configure(
         url=settings.sqlalchemy_database_uri,
@@ -47,6 +60,7 @@ def do_run_migrations(connection: Connection) -> None:
         target_metadata=target_metadata,
         compare_type=True,
         compare_server_default=True,
+        include_object=include_object,
     )
     with context.begin_transaction():
         context.run_migrations()

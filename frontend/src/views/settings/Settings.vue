@@ -13,7 +13,7 @@
     </div>
 
     <!-- Tabs -->
-    <el-tabs v-model="activeTab" class="settings-tabs" tab-position="top">
+    <el-tabs v-model="activeTab" class="settings-tabs" tab-position="top" @tab-change="onSettingsTabChange">
       <!-- Tab 1: 基本信息 -->
       <el-tab-pane label="基本信息" name="basic">
         <div class="tab-content">
@@ -256,6 +256,382 @@
           </el-card>
         </div>
       </el-tab-pane>
+
+      <!-- Tab 5: 邮件通知 -->
+      <el-tab-pane label="邮件通知" name="notifications">
+        <div class="tab-content">
+          <el-empty v-if="!canReadNotifications" description="无权限查看邮件通知配置（需要 notifications:read 权限）" />
+
+          <template v-else>
+            <el-alert
+              v-if="!canWriteNotifications"
+              type="info"
+              :closable="false"
+              show-icon
+              class="perm-alert"
+              title="当前账号只能查看邮件通知配置，保存与发送需要 notifications:write 权限"
+            />
+
+            <!-- SMTP 与总开关 -->
+            <el-card class="settings-card" shadow="hover">
+              <template #header>
+                <div class="card-header">
+                  <div class="card-title-group">
+                    <el-icon class="card-header-icon"><Message /></el-icon>
+                    <span>SMTP 与总开关</span>
+                  </div>
+                  <el-button link type="primary" :loading="notifLoading" :disabled="notifLoading" @click="fetchNotificationSettings">刷新</el-button>
+                </div>
+              </template>
+
+              <el-empty v-if="notifLoadError && !notifLoading" description="加载邮件通知配置失败">
+                <el-button type="primary" @click="fetchNotificationSettings">重试</el-button>
+              </el-empty>
+
+              <div v-else v-loading="notifLoading">
+                <el-form label-position="top" class="settings-form">
+                  <el-form-item>
+                    <div class="switch-row">
+                      <div>
+                        <div class="switch-label">启用邮件通知</div>
+                        <div class="switch-hint">关闭后所有事件邮件都不会入队发送</div>
+                      </div>
+                      <el-switch v-model="notif.enabled" :disabled="!canWriteNotifications" />
+                    </div>
+                  </el-form-item>
+                  <el-row :gutter="24">
+                    <el-col :xs="24" :sm="12">
+                      <el-form-item label="SMTP 主机">
+                        <el-input v-model="notif.smtpHost" placeholder="例如 smtp.exmail.qq.com" clearable :disabled="!canWriteNotifications" />
+                      </el-form-item>
+                    </el-col>
+                    <el-col :xs="24" :sm="12">
+                      <el-form-item label="SMTP 端口">
+                        <el-input-number v-model="notif.smtpPort" :min="1" :max="65535" :disabled="!canWriteNotifications" controls-position="right" style="width: 100%" />
+                      </el-form-item>
+                    </el-col>
+                    <el-col :xs="24" :sm="12">
+                      <el-form-item label="SMTP 账号">
+                        <el-input v-model="notif.smtpUser" placeholder="登录 SMTP 的用户名/邮箱" clearable :disabled="!canWriteNotifications" />
+                      </el-form-item>
+                    </el-col>
+                    <el-col :xs="24" :sm="12">
+                      <el-form-item label="发件人邮箱">
+                        <el-input v-model="notif.smtpFrom" placeholder="例如 noreply@example.com" clearable :disabled="!canWriteNotifications" />
+                      </el-form-item>
+                    </el-col>
+                    <el-col :xs="24" :sm="12">
+                      <el-form-item label="发件人名称">
+                        <el-input v-model="notif.smtpFromName" placeholder="例如 IT 资产管理系统" clearable :disabled="!canWriteNotifications" />
+                      </el-form-item>
+                    </el-col>
+                    <el-col :xs="24" :sm="12">
+                      <el-form-item label="SMTP 密码">
+                        <div class="secret-status">
+                          <el-tag :type="notif.passwordConfigured ? 'success' : 'warning'" size="small">
+                            {{ notif.passwordConfigured ? '已配置' : '未配置' }}
+                          </el-tag>
+                          <span class="field-hint">
+                            密码只从服务端环境变量 <code>SMTP_PASSWORD</code> 读取，接口不接收也不回显密码，页面不提供密码输入框；请在部署目录的 <code>.env</code> 中设置后重启后端服务。
+                          </span>
+                        </div>
+                      </el-form-item>
+                    </el-col>
+                  </el-row>
+                  <el-form-item>
+                    <div class="switch-row">
+                      <div>
+                        <div class="switch-label">启用 TLS</div>
+                        <div class="switch-hint">587 端口通常配合 STARTTLS 使用</div>
+                      </div>
+                      <el-switch v-model="notif.useTls" :disabled="!canWriteNotifications" />
+                    </div>
+                  </el-form-item>
+                </el-form>
+              </div>
+            </el-card>
+
+            <!-- 事件开关 -->
+            <el-card class="settings-card" shadow="hover">
+              <template #header>
+                <div class="card-header">
+                  <div class="card-title-group">
+                    <el-icon class="card-header-icon"><Bell /></el-icon>
+                    <span>事件通知开关</span>
+                  </div>
+                </div>
+              </template>
+              <div v-loading="notifLoading">
+                <div v-if="!notifLoading && notifEvents.length === 0" class="empty-hint">暂无可用的事件类型</div>
+                <div v-for="ev in notifEvents" :key="ev.key" class="event-row">
+                  <div class="event-info">
+                    <div class="event-label">{{ ev.label }}</div>
+                    <div class="event-key">
+                      {{ ev.key }}<span v-if="ev.channels && ev.channels.length"> · 渠道：{{ ev.channels.join('、') }}</span>
+                    </div>
+                  </div>
+                  <el-switch v-model="ev.enabled" :disabled="!canWriteNotifications" />
+                </div>
+              </div>
+            </el-card>
+
+            <div class="form-actions">
+              <el-button :disabled="notifLoading || !canWriteNotifications" @click="fetchNotificationSettings">重置</el-button>
+              <el-button type="primary" :loading="notifSaving" :disabled="notifSaving || !canWriteNotifications" @click="saveNotifications">保存设置</el-button>
+            </div>
+
+            <!-- 发送测试邮件 -->
+            <el-card class="settings-card" shadow="hover">
+              <template #header>
+                <div class="card-header">
+                  <div class="card-title-group">
+                    <el-icon class="card-header-icon"><Promotion /></el-icon>
+                    <span>发送测试邮件</span>
+                  </div>
+                </div>
+              </template>
+              <el-form label-position="top" class="settings-form">
+                <el-form-item label="收件邮箱">
+                  <div class="inline-action-row">
+                    <el-input v-model="testTo" placeholder="例如 admin@example.com" clearable @keyup.enter="sendTestMail" />
+                    <el-button type="primary" :loading="testSending" :disabled="testSending || !canWriteNotifications" @click="sendTestMail">发送测试邮件</el-button>
+                  </div>
+                  <div class="field-hint">会入队一封测试邮件并立即尝试发送，下面的结果是后端真实返回（queued / sent / error）。</div>
+                </el-form-item>
+              </el-form>
+              <el-alert
+                v-if="testResult"
+                :type="testResult.sent ? 'success' : (testResult.queued ? 'error' : 'warning')"
+                :closable="false"
+                show-icon
+                class="result-alert"
+              >
+                <template #title>
+                  <span v-if="testResult.sent">测试邮件已发送成功</span>
+                  <span v-else-if="!testResult.queued">测试邮件未入队：{{ testResult.error || '收件地址无效' }}</span>
+                  <span v-else>测试邮件已入队，但发送失败：{{ testResult.error || '未知原因' }}</span>
+                </template>
+                <div class="result-detail">
+                  queued：{{ testResult.queued ? '是' : '否' }} · sent：{{ testResult.sent ? '是' : '否' }}<span v-if="testResult.error"> · error：{{ testResult.error }}</span>
+                </div>
+              </el-alert>
+            </el-card>
+
+            <!-- 摘要邮件 -->
+            <el-card class="settings-card" shadow="hover">
+              <template #header>
+                <div class="card-header">
+                  <div class="card-title-group">
+                    <el-icon class="card-header-icon"><Tickets /></el-icon>
+                    <span>摘要邮件</span>
+                  </div>
+                </div>
+              </template>
+              <div class="digest-row">
+                <el-button :loading="digestSending === 'daily'" :disabled="digestSending !== null || !canWriteNotifications" @click="sendDigest('daily')">立即生成日报</el-button>
+                <el-button :loading="digestSending === 'weekly'" :disabled="digestSending !== null || !canWriteNotifications" @click="sendDigest('weekly')">立即生成周报</el-button>
+                <span class="field-hint">立即生成并入队，收件人为配置了邮箱的管理员账号；是否真正发出取决于 SMTP 配置。</span>
+              </div>
+              <el-alert
+                v-if="digestResult"
+                :type="digestResult.queued > 0 ? 'success' : 'warning'"
+                :closable="false"
+                show-icon
+                class="result-alert digest-result"
+                :title="digestResult.queued > 0
+                  ? `已入队 ${digestResult.queued} 封${digestResult.type === 'daily' ? '日报' : '周报'}邮件`
+                  : '未入队任何邮件（可能没有配置邮箱的管理员账号）'"
+              />
+            </el-card>
+
+            <!-- 发件箱 -->
+            <el-card class="settings-card" shadow="hover">
+              <template #header>
+                <div class="card-header">
+                  <div class="card-title-group">
+                    <el-icon class="card-header-icon"><Document /></el-icon>
+                    <span>发件箱</span>
+                  </div>
+                  <div class="card-header-actions">
+                    <el-select v-model="outboxQuery.status" placeholder="全部状态" clearable style="width: 140px" @change="onOutboxFilterChange">
+                      <el-option v-for="(label, value) in OUTBOX_STATUS_LABELS" :key="value" :label="label" :value="value" />
+                    </el-select>
+                    <el-button link type="primary" :loading="outboxLoading" :disabled="outboxLoading" @click="fetchOutbox">刷新</el-button>
+                  </div>
+                </div>
+              </template>
+              <el-empty v-if="outboxError && !outboxLoading" description="加载发件箱失败">
+                <el-button type="primary" @click="fetchOutbox">重试</el-button>
+              </el-empty>
+              <template v-else>
+                <el-table :data="outboxItems" v-loading="outboxLoading" size="small" style="width: 100%">
+                  <el-table-column label="状态" width="100">
+                    <template #default="{ row }">
+                      <el-tag :type="outboxStatusTag(row.status)" size="small">{{ outboxStatusLabel(row.status) }}</el-tag>
+                    </template>
+                  </el-table-column>
+                  <el-table-column prop="subject" label="主题" min-width="180" show-overflow-tooltip />
+                  <el-table-column prop="toAddr" label="收件人" min-width="160" show-overflow-tooltip />
+                  <el-table-column prop="templateKey" label="模板" width="130" show-overflow-tooltip />
+                  <el-table-column prop="attempts" label="尝试" width="70" />
+                  <el-table-column label="失败原因" min-width="180" show-overflow-tooltip>
+                    <template #default="{ row }">{{ row.lastError || '-' }}</template>
+                  </el-table-column>
+                  <el-table-column label="创建时间" width="150">
+                    <template #default="{ row }">{{ formatDateTime(row.createdAt) }}</template>
+                  </el-table-column>
+                  <el-table-column label="发送时间" width="150">
+                    <template #default="{ row }">{{ formatDateTime(row.sentAt) }}</template>
+                  </el-table-column>
+                </el-table>
+                <el-empty v-if="!outboxLoading && outboxItems.length === 0" description="暂无邮件记录" />
+                <div class="outbox-pagination">
+                  <el-pagination
+                    v-model:current-page="outboxQuery.page"
+                    :page-size="outboxQuery.pageSize"
+                    :total="outboxTotal"
+                    layout="total, prev, pager, next"
+                    @current-change="fetchOutbox"
+                  />
+                </div>
+              </template>
+            </el-card>
+
+            <!-- 邮件模板 -->
+            <el-card class="settings-card" shadow="hover">
+              <template #header>
+                <div class="card-header">
+                  <div class="card-title-group">
+                    <el-icon class="card-header-icon"><Grid /></el-icon>
+                    <span>邮件模板</span>
+                  </div>
+                </div>
+              </template>
+              <el-table :data="notifTemplates" size="small" style="width: 100%">
+                <el-table-column prop="key" label="模板标识" min-width="180" />
+                <el-table-column prop="subject" label="邮件主题" min-width="220" />
+              </el-table>
+              <div v-if="notifTemplates.length === 0" class="empty-hint">暂无模板信息</div>
+            </el-card>
+          </template>
+        </div>
+      </el-tab-pane>
+
+      <!-- Tab 6: 智能助手 -->
+      <el-tab-pane label="智能助手" name="ai">
+        <div class="tab-content">
+          <el-empty v-if="!canReadAiConfig" description="无权限查看智能助手配置（需要 settings:read 权限）" />
+
+          <template v-else>
+            <el-card class="settings-card" shadow="hover">
+              <template #header>
+                <div class="card-header">
+                  <div class="card-title-group">
+                    <el-icon class="card-header-icon"><Cpu /></el-icon>
+                    <span>模型与查询配置</span>
+                  </div>
+                  <el-button link type="primary" :loading="aiLoading" :disabled="aiLoading" @click="fetchAiConfig">刷新</el-button>
+                </div>
+              </template>
+
+              <el-empty v-if="aiLoadError && !aiLoading" description="加载智能助手配置失败">
+                <el-button type="primary" @click="fetchAiConfig">重试</el-button>
+              </el-empty>
+
+              <div v-else v-loading="aiLoading">
+                <el-form label-position="top" class="settings-form">
+                  <el-row :gutter="24">
+                    <el-col :xs="24" :sm="12">
+                      <el-form-item label="Base URL">
+                        <el-input v-model="ai.baseUrl" placeholder="例如 https://api.openai.com/v1" clearable :disabled="!canWriteAiConfig" />
+                        <div class="field-hint">必须以 http:// 或 https:// 开头</div>
+                      </el-form-item>
+                    </el-col>
+                    <el-col :xs="24" :sm="12">
+                      <el-form-item label="模型名">
+                        <el-input v-model="ai.model" placeholder="例如 gpt-4o-mini" clearable :disabled="!canWriteAiConfig" />
+                      </el-form-item>
+                    </el-col>
+                    <el-col :xs="24" :sm="12">
+                      <el-form-item label="超时秒数">
+                        <el-input-number v-model="ai.timeoutSeconds" :min="1" :max="120" :disabled="!canWriteAiConfig" controls-position="right" style="width: 100%" />
+                      </el-form-item>
+                    </el-col>
+                    <el-col :xs="24" :sm="12">
+                      <el-form-item label="最大返回行数">
+                        <el-input-number v-model="ai.maxRows" :min="1" :max="5000" :disabled="!canWriteAiConfig" controls-position="right" style="width: 100%" />
+                      </el-form-item>
+                    </el-col>
+                    <el-col :xs="24" :sm="12">
+                      <el-form-item label="启用开关">
+                        <div class="switch-row">
+                          <div>
+                            <div class="switch-label">启用外部模型</div>
+                            <div class="switch-hint">仅当 Base URL、模型名与密钥都已就绪时才会真正调用外部模型，否则只使用本地规则引擎</div>
+                          </div>
+                          <el-switch v-model="ai.enabled" :disabled="!canWriteAiConfig" />
+                        </div>
+                      </el-form-item>
+                    </el-col>
+                    <el-col :xs="24" :sm="12">
+                      <el-form-item label="模型供应商">
+                        <div class="secret-status">
+                          <el-tag type="info" size="small">{{ ai.provider || 'none' }}</el-tag>
+                          <span class="field-hint">由后端根据配置推导，只读</span>
+                        </div>
+                      </el-form-item>
+                    </el-col>
+                    <el-col :xs="24" :sm="12">
+                      <el-form-item label="实际生效">
+                        <div class="secret-status">
+                          <el-tag :type="ai.ready ? 'success' : 'warning'" size="small">
+                            {{ ai.ready ? '会调用模型' : '仅规则引擎' }}
+                          </el-tag>
+                          <span class="field-hint">
+                            需要「启用」开关打开，并同时填写接口地址与模型名称；未满足时问答与建议仍由规则引擎完成。
+                          </span>
+                        </div>
+                      </el-form-item>
+                    </el-col>
+                    <el-col :xs="24" :sm="12">
+                      <el-form-item label="API 密钥">
+                        <div class="secret-status">
+                          <el-tag :type="ai.hasApiKey ? 'success' : 'warning'" size="small">{{ ai.hasApiKey ? '已配置' : '未配置' }}</el-tag>
+                          <span class="field-hint">
+                            密钥只放服务端环境变量 <code>AI_API_KEY</code>，接口不接收也不返回密钥，页面不提供输入框；修改环境变量后需重启后端服务。
+                          </span>
+                        </div>
+                      </el-form-item>
+                    </el-col>
+                  </el-row>
+                </el-form>
+                <div class="form-actions">
+                  <el-button :disabled="aiLoading || !canWriteAiConfig" @click="fetchAiConfig">重置</el-button>
+                  <el-button type="primary" :loading="aiSaving" :disabled="aiSaving || !canWriteAiConfig" @click="saveAiConfig">保存设置</el-button>
+                </div>
+              </div>
+            </el-card>
+
+            <!-- 能力说明 -->
+            <el-card class="settings-card" shadow="hover">
+              <template #header>
+                <div class="card-header">
+                  <div class="card-title-group">
+                    <el-icon class="card-header-icon"><InfoFilled /></el-icon>
+                    <span>能力说明</span>
+                  </div>
+                </div>
+              </template>
+              <ul class="capability-list">
+                <li>AI 只做语义层查询与结论措辞：把中文问题映射到已支持的统计口径，并对聚合结果生成自然语言表述。</li>
+                <li>不发送行级数据给外部模型：发往外部模型的只有问题文本、表头文本与聚合数值，明细行不会离开服务端进程。</li>
+                <li>不写库：问答、建议、导入分析、导出方案都是只读操作；唯一的写操作是「导入提交」，它复用现有资产导入的校验与审计。</li>
+                <li>未识别到口径时不会编造数据，会直接说明未识别并给出示例问法。</li>
+              </ul>
+            </el-card>
+          </template>
+        </div>
+      </el-tab-pane>
     </el-tabs>
 
     <!-- Login Preview Drawer -->
@@ -322,9 +698,21 @@
 
 import { ref, reactive, computed, onMounted } from 'vue'
 import { settingsApi } from '@/api/settings'
+import {
+  notificationsApi,
+  OUTBOX_STATUS_LABELS,
+  type NotificationSettings,
+  type NotificationEventToggle,
+  type NotificationTemplateRef,
+  type OutboxItem,
+  type OutboxStatus,
+  type NotificationSettingsUpdate
+} from '@/api/notifications'
+import { aiApi, type AIConfig } from '@/api/ai'
 import { usePermissions } from '@/composables/usePermissions'
 import { IMAGE_ACCEPT, IMAGE_MAX_SIZE, IMAGE_EXTS, formatByteSize, validateUploadFile } from '@/utils/upload'
 import { ElMessage } from 'element-plus'
+import dayjs from 'dayjs'
 import {
   Check, Plus, Picture, RefreshRight, Setting, Brush, Bell,
   View, Monitor, Phone, Message, Grid, Sunny
@@ -334,6 +722,12 @@ import {
 const { has } = usePermissions()
 // Saving requires settings:write; the page itself only needs settings:read
 const canWrite = computed(() => has('settings:write'))
+// 邮件通知页签：查看需要 notifications:read，保存/发信需要 notifications:write
+const canReadNotifications = computed(() => has('notifications:read'))
+const canWriteNotifications = computed(() => has('notifications:write'))
+// 智能助手页签：查看配置需要 settings:read，保存需要 settings:write
+const canReadAiConfig = computed(() => has('settings:read'))
+const canWriteAiConfig = computed(() => has('settings:write'))
 
 const themeList: Record<string, any> = {
   default: {
@@ -589,6 +983,266 @@ async function saveAnnouncement() {
 
 function cancelAnnouncement() {
   fetchSettings()
+}
+
+// ── 邮件通知 ──
+// SMTP 密码只来自环境变量（接口只回 passwordConfigured），这里没有密码字段。
+const notif = reactive({
+  enabled: false,
+  smtpHost: '',
+  smtpPort: 587,
+  smtpUser: '',
+  smtpFrom: '',
+  smtpFromName: '',
+  useTls: true,
+  passwordConfigured: false
+})
+const notifEvents = ref<NotificationEventToggle[]>([])
+const notifTemplates = ref<NotificationTemplateRef[]>([])
+const notifLoading = ref(false)
+const notifLoadError = ref(false)
+const notifSaving = ref(false)
+
+const outboxItems = ref<OutboxItem[]>([])
+const outboxTotal = ref(0)
+const outboxLoading = ref(false)
+const outboxError = ref(false)
+const outboxQuery = reactive({
+  status: '',
+  page: 1,
+  pageSize: 20
+})
+
+const testTo = ref('')
+const testSending = ref(false)
+const testResult = ref<{ queued: boolean; sent: boolean; error?: string } | null>(null)
+
+const digestSending = ref<'daily' | 'weekly' | null>(null)
+const digestResult = ref<{ type: 'daily' | 'weekly'; queued: number } | null>(null)
+
+function applyNotificationSettings(data: NotificationSettings | undefined) {
+  if (!data) return
+  notif.enabled = !!data.enabled
+  notif.smtpHost = data.smtpHost || ''
+  notif.smtpPort = Number(data.smtpPort) || 587
+  notif.smtpUser = data.smtpUser || ''
+  notif.smtpFrom = data.smtpFrom || ''
+  notif.smtpFromName = data.smtpFromName || ''
+  notif.useTls = data.useTls !== false
+  notif.passwordConfigured = !!data.passwordConfigured
+  notifEvents.value = Array.isArray(data.events)
+    ? data.events.map((item) => ({
+        key: item.key,
+        label: item.label || item.key,
+        enabled: !!item.enabled,
+        channels: Array.isArray(item.channels) ? [...item.channels] : []
+      }))
+    : []
+  notifTemplates.value = Array.isArray(data.templates)
+    ? data.templates.map((item) => ({ key: item.key, subject: item.subject }))
+    : []
+}
+
+async function fetchNotificationSettings() {
+  if (!canReadNotifications.value) return
+  notifLoading.value = true
+  notifLoadError.value = false
+  try {
+    const res = await notificationsApi.getSettings()
+    applyNotificationSettings(res.data)
+    fetchOutbox()
+  } catch {
+    // Toast handled by the request interceptor — keep a retry button on screen
+    notifLoadError.value = true
+  } finally {
+    notifLoading.value = false
+  }
+}
+
+async function saveNotifications() {
+  if (notifSaving.value || !canWriteNotifications.value) return
+  notifSaving.value = true
+  try {
+    const payload: NotificationSettingsUpdate = {
+      enabled: notif.enabled,
+      smtpHost: notif.smtpHost.trim() || null,
+      smtpPort: Number(notif.smtpPort) || 587,
+      smtpUser: notif.smtpUser.trim() || null,
+      smtpFrom: notif.smtpFrom.trim() || null,
+      smtpFromName: notif.smtpFromName.trim() || null,
+      useTls: notif.useTls,
+      events: notifEvents.value.map((item) => ({
+        key: item.key,
+        enabled: !!item.enabled,
+        channels: Array.isArray(item.channels) ? item.channels : undefined
+      }))
+    }
+    const res = await notificationsApi.updateSettings(payload)
+    applyNotificationSettings(res.data)
+    ElMessage.success('邮件通知设置已保存')
+  } catch {
+    // handled by interceptor
+  } finally {
+    notifSaving.value = false
+  }
+}
+
+async function sendTestMail() {
+  if (testSending.value || !canWriteNotifications.value) return
+  const to = testTo.value.trim()
+  if (!to) {
+    ElMessage.warning('请输入收件邮箱')
+    return
+  }
+  testSending.value = true
+  testResult.value = null
+  try {
+    const res = await notificationsApi.sendTest(to)
+    const data = res.data || ({} as { queued?: boolean; sent?: boolean; error?: string })
+    testResult.value = { queued: !!data.queued, sent: !!data.sent, error: data.error }
+    if (data.sent) {
+      ElMessage.success('测试邮件已发送')
+    } else {
+      ElMessage.warning('测试邮件未发送成功，请查看失败原因')
+    }
+    fetchOutbox()
+  } catch {
+    // handled by interceptor
+  } finally {
+    testSending.value = false
+  }
+}
+
+async function sendDigest(type: 'daily' | 'weekly') {
+  if (digestSending.value !== null || !canWriteNotifications.value) return
+  digestSending.value = type
+  try {
+    const res = await notificationsApi.sendDigest(type)
+    const queued = Number(res.data?.queued ?? 0)
+    digestResult.value = { type, queued }
+    if (queued > 0) {
+      ElMessage.success(`已生成并入队 ${queued} 封${type === 'daily' ? '日报' : '周报'}邮件`)
+    } else {
+      ElMessage.warning('未入队任何邮件，请确认有配置了邮箱的管理员账号')
+    }
+    fetchOutbox()
+  } catch {
+    // handled by interceptor
+  } finally {
+    digestSending.value = null
+  }
+}
+
+async function fetchOutbox() {
+  if (!canReadNotifications.value) return
+  outboxLoading.value = true
+  outboxError.value = false
+  try {
+    const res = await notificationsApi.listOutbox({
+      status: outboxQuery.status || undefined,
+      page: outboxQuery.page,
+      pageSize: outboxQuery.pageSize
+    })
+    outboxItems.value = Array.isArray(res.data?.items) ? res.data.items : []
+    outboxTotal.value = Number(res.data?.total ?? 0)
+  } catch {
+    outboxError.value = true
+    outboxItems.value = []
+    outboxTotal.value = 0
+  } finally {
+    outboxLoading.value = false
+  }
+}
+
+function onOutboxFilterChange() {
+  outboxQuery.page = 1
+  fetchOutbox()
+}
+
+function outboxStatusLabel(status: string): string {
+  return OUTBOX_STATUS_LABELS[status as OutboxStatus] || status
+}
+
+function outboxStatusTag(status: string): any {
+  const map: Record<string, any> = { queued: 'warning', sent: 'success', failed: 'danger', skipped: 'info' }
+  return map[status] || 'info'
+}
+
+function formatDateTime(value: string | null | undefined): string {
+  if (!value) return '-'
+  return dayjs(value).format('YYYY-MM-DD HH:mm')
+}
+
+// ── 智能助手配置 ──
+const ai = reactive({
+  baseUrl: '',
+  model: '',
+  enabled: false,
+  ready: false,
+  timeoutSeconds: 30,
+  maxRows: 200,
+  hasApiKey: false,
+  provider: 'none'
+})
+const aiLoading = ref(false)
+const aiLoadError = ref(false)
+const aiSaving = ref(false)
+
+function applyAiConfig(data: AIConfig | undefined) {
+  if (!data) return
+  ai.baseUrl = data.baseUrl || ''
+  ai.model = data.model || ''
+  ai.enabled = !!data.enabled
+  ai.ready = !!data.ready
+  ai.timeoutSeconds = Number(data.timeoutSeconds) || 30
+  ai.maxRows = Number(data.maxRows) || 200
+  ai.hasApiKey = !!data.hasApiKey
+  ai.provider = data.provider || 'none'
+}
+
+async function fetchAiConfig() {
+  if (!canReadAiConfig.value) return
+  aiLoading.value = true
+  aiLoadError.value = false
+  try {
+    const res = await aiApi.getConfig()
+    applyAiConfig(res.data)
+  } catch {
+    // Toast handled by the request interceptor
+    aiLoadError.value = true
+  } finally {
+    aiLoading.value = false
+  }
+}
+
+async function saveAiConfig() {
+  if (aiSaving.value || !canWriteAiConfig.value) return
+  aiSaving.value = true
+  try {
+    // apiKey 不在请求体里：密钥只来自服务端环境变量 AI_API_KEY
+    const res = await aiApi.updateConfig({
+      baseUrl: ai.baseUrl.trim(),
+      model: ai.model.trim(),
+      enabled: ai.enabled,
+      timeoutSeconds: Number(ai.timeoutSeconds) || 30,
+      maxRows: Number(ai.maxRows) || 200
+    })
+    applyAiConfig(res.data)
+    ElMessage.success('智能助手配置已保存')
+  } catch {
+    // handled by interceptor
+  } finally {
+    aiSaving.value = false
+  }
+}
+
+// ── 页签切换：按需加载新页签（无权限时不发请求，避免 403） ──
+function onSettingsTabChange(name: string | number) {
+  if (name === 'notifications') {
+    if (canReadNotifications.value) fetchNotificationSettings()
+  } else if (name === 'ai') {
+    if (canReadAiConfig.value) fetchAiConfig()
+  }
 }
 
 // ── Theme switcher ──
@@ -1810,6 +2464,168 @@ onMounted(() => {
 .tdp-content {
   flex: 1;
   overflow: hidden;
+}
+
+/* ── 邮件通知 / 智能助手 页签 ── */
+.perm-alert {
+  margin-bottom: 16px;
+}
+
+.card-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-left: auto;
+}
+
+/* 卡片头部只有一个「刷新」按钮时把它推到右侧（不影响已有页签的卡头） */
+.settings-card .card-header > .el-button {
+  margin-left: auto;
+}
+
+.event-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 22px;
+  border-bottom: 1px solid var(--border);
+}
+
+.event-row:last-child {
+  border-bottom: none;
+}
+
+.event-info {
+  min-width: 0;
+}
+
+.event-label {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.event-key {
+  font-size: 12px;
+  color: var(--text-muted);
+  margin-top: 2px;
+  word-break: break-all;
+}
+
+.empty-hint {
+  padding: 14px 22px;
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+.secret-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.secret-status code,
+.event-key code {
+  font-family: 'Courier New', monospace;
+  font-size: 12px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 5px;
+  word-break: break-all;
+}
+
+.inline-action-row {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  flex-wrap: wrap;
+  width: 100%;
+}
+
+.inline-action-row .el-input {
+  flex: 1;
+  min-width: 200px;
+}
+
+.result-alert {
+  margin: 0 22px 18px;
+  width: auto;
+}
+
+.result-detail {
+  font-size: 12px;
+  margin-top: 4px;
+  word-break: break-all;
+}
+
+.digest-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 4px 22px 16px;
+}
+
+.outbox-pagination {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 12px;
+  padding: 0 22px 16px;
+}
+
+.capability-list {
+  margin: 0;
+  padding: 14px 22px 18px 38px;
+  font-size: 13px;
+  line-height: 1.9;
+  color: var(--text-secondary);
+}
+
+.capability-list li {
+  margin-bottom: 2px;
+}
+
+@media (max-width: 768px) {
+  .card-header {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .card-header-actions {
+    width: 100%;
+  }
+  .card-header-actions .el-select {
+    flex: 1;
+    min-width: 0;
+  }
+  .event-row {
+    padding: 10px 14px;
+  }
+  .empty-hint {
+    padding: 12px 14px;
+  }
+  .result-alert {
+    margin: 0 14px 14px;
+  }
+  .digest-row {
+    padding: 4px 14px 14px;
+  }
+  .outbox-pagination {
+    justify-content: center;
+    padding: 0 14px 14px;
+  }
+  .capability-list {
+    padding: 12px 14px 14px 30px;
+  }
+  .inline-action-row .el-input {
+    min-width: 0;
+  }
+  .inline-action-row .el-button {
+    width: 100%;
+  }
 }
 
 </style>

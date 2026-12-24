@@ -8,10 +8,11 @@ cd "$ROOT_DIR"
 
 DB_FILE="${1:-}"
 STATIC_FILE="${2:-}"
+ATTACH_FILE="${3:-}"
 PROJECT="${COMPOSE_PROJECT_NAME:-itasset}"
 
 if [ -z "$DB_FILE" ] || [ ! -f "$DB_FILE" ]; then
-  echo "用法：sh deploy/restore.sh <db-*.sql.gz> [static-*.tar.gz]" >&2
+  echo "用法：sh deploy/restore.sh <db-*.sql.gz> [static-*.tar.gz] [attachments-*.tar.gz]" >&2
   exit 1
 fi
 
@@ -39,6 +40,14 @@ if [ -n "$STATIC_FILE" ] && [ -f "$STATIC_FILE" ]; then
     -v "${PROJECT}_static:/data" \
     -v "$(cd "$(dirname "$STATIC_FILE")" && pwd):/backup:ro" \
     alpine:3.20 sh -c "rm -rf /data/* && tar xzf '/backup/$(basename "$STATIC_FILE")' -C /data"
+fi
+
+if [ -n "$ATTACH_FILE" ] && [ -f "$ATTACH_FILE" ]; then
+  log "恢复附件卷 ${PROJECT}_attachments <- $ATTACH_FILE"
+  docker run --rm \
+    -v "${PROJECT}_attachments:/data" \
+    -v "$(cd "$(dirname "$ATTACH_FILE")" && pwd):/backup:ro" \
+    alpine:3.20 sh -c "rm -rf /data/* && tar xzf '/backup/$(basename "$ATTACH_FILE")' -C /data"
 fi
 
 log "启动服务"
