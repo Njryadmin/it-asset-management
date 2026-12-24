@@ -21,7 +21,11 @@ COPY --from=builder /app/dist /usr/share/nginx/html
 
 COPY docker/nginx.conf /etc/nginx/nginx.conf.template
 COPY docker/docker-entrypoint.sh /docker-entrypoint.sh
-RUN chmod +x /docker-entrypoint.sh
+
+# Hosts that check files out without permission bits (fnOS btrfs) would leave
+# the entrypoint unreadable and the static files unservable by nginx workers.
+RUN chmod -R a+rX /usr/share/nginx/html /etc/nginx/nginx.conf.template && \
+    chmod 0755 /docker-entrypoint.sh
 
 EXPOSE 80 443
 

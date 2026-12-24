@@ -18,10 +18,13 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY . .
 
-# Uploaded branding assets live here; the directory is mounted as a volume in
-# production and must be writable by the runtime account.
+# Some hosts (for example fnOS on btrfs with trimmed ACLs) check files out with
+# no permission bits at all, and COPY preserves that mode. Normalise it here so
+# the unprivileged runtime account can read the code, and make the entrypoint
+# both readable and executable.
 RUN mkdir -p /app/static && \
-    chmod +x /app/docker-entrypoint.sh && \
+    chmod -R a+rX /app && \
+    chmod 0755 /app/docker-entrypoint.sh && \
     chown -R app:app /app
 
 USER app

@@ -169,3 +169,5 @@ FRONTEND_PORT=13080
 | 前端 502 | 后端尚未就绪，查看 `docker compose logs backend`；健康检查通过后自动恢复 |
 | 上传 Logo 报 413 | Nginx 默认请求体上限 1 MB，已在配置中放宽到 8 MB；后端另有 5 MB 白名单校验 |
 | 迁移报 `relation already exists` | 旧库未标记基线，见第 5 节 |
+| 容器日志 `cannot open /app/docker-entrypoint.sh: Permission denied` | 宿主机仓库文件权限位为 000（fnOS 的 btrfs 卷常见）。镜像构建时已自动归一化权限；若仍出现，执行 `chmod -R u+rwX .` 后重新 `docker compose up -d --build` |
+| `sh deploy/backup.sh` 报 Permission denied | 同上，先 `chmod -R u+rwX .`（脚本已按可执行模式入库） |
