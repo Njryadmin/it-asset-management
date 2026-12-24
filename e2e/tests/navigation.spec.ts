@@ -52,11 +52,19 @@ function watch(page: Page) {
 }
 
 test.describe('菜单导航', () => {
-  test('侧边栏包含全部一级分组', async ({ page }) => {
+  test('侧边栏包含全部一级分组与入口', async ({ page }) => {
     await page.goto('/dashboard')
     const sidebar = page.locator('.sidebar')
     await expect(sidebar).toBeVisible()
-    for (const group of ['工作台', '资产', '采购', '审批', '洞察', '主数据', '系统']) {
+
+    // 只有一个子项的分组在侧边栏里平铺显示子项标题，不显示分组名
+    // （见 MainLayout.vue：group.items.length === 1 时渲染为 el-menu-item）
+    for (const entry of ['工作台', '采购申请与入库']) {
+      await expect(sidebar.getByText(entry, { exact: true }).first()).toBeVisible()
+    }
+
+    // 多子项的分组显示为可展开的子菜单标题
+    for (const group of ['资产', '审批', '洞察', '主数据', '系统']) {
       await expect(sidebar.getByText(group, { exact: true }).first()).toBeVisible()
     }
   })
