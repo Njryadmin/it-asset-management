@@ -1,410 +1,294 @@
-from fastapi import APIRouter, Depends, HTTPException, Query
+"""Purchase requests: draft -> submit -> approve -> purchase."""
+from __future__ import annotations
+
+import logging
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, func
-from typing import Optional
-from datetime import datetime
 
+from app.core.auth import get_current_active_user, get_permission_context
 from app.core.database import get_db
-from app.models import PurchaseRequest, PurchaseRequestStatus, User, Asset, AssetStatus
-from app.models.approval_flow import ApprovalFlow
-from app.models.approval_instance import ApprovalInstance
-from app.schemas.schemas import (
-    PurchaseRequestCreate, PurchaseRequestUpdate,
-    PurchaseRequestResponse, PurchaseRequestListResponse
+from app.core.rbac import (
+    PermissionContext,
+    can_see_all_purchases,
+    purchase_scope_condition,
 )
-from app.api.v1.endpoints.auth import get_current_active_user
-from app.core.permissions import require_admin
+from app.models.models import Category, PurchaseRequest, PurchaseRequestStatus, Supplier, User
+from app.models.system_settings import SystemSettings
+from app.schemas.schemas import (
+    PurchaseActionRequest,
+    PurchaseRequestCreate,
+    PurchaseRequestListResponse,
+    PurchaseRequestResponse,
+    PurchaseRequestUpdate,
+)
+from app.services import purchase_service
+from app.services.audit_service import log_action, snapshot
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/purchase-requests", tags=["采购管理"])
 
+_PR_FIELDS = [
+    "title", "description", "category_id", "supplier_id", "quantity",
+    "estimated_price", "actual_price", "status", "region", "requester_id",
+]
 
-async def generate_instance_no(db: AsyncSession, prefix: str = "APR") -> str:
-    """Generate a unique instance number like APR-2026-00001"""
-    year = datetime.utcnow().year
-    # Get the count for this year
+
+def _to_response(pr: PurchaseRequest) -> PurchaseRequestResponse:
+    return PurchaseRequestResponse.model_validate(pr)
+
+
+async def _get_visible_or_404(
+    db: AsyncSession, request_id: int, ctx: PermissionContext
+) -> PurchaseRequest:
     result = await db.execute(
-        select(func.count()).select_from(ApprovalInstance)
-        .where(ApprovalInstance.instance_no.like(f"{prefix}-{year}-%"))
+        select(PurchaseRequest).where(PurchaseRequest.id == request_id)
     )
-    count = result.scalar() or 0
-    return f"{prefix}-{year}-{str(count + 1).zfill(5)}"
+    pr = result.scalar_one_or_none()
+    if pr is None:
+        raise HTTPException(status_code=404, detail="采购申请不存在")
+    if not can_see_all_purchases(ctx) and pr.requester_id != ctx.user_id:
+        # Do not disclose the existence of other people's requests.
+        raise HTTPException(status_code=404, detail="采购申请不存在")
+    return pr
 
 
-async def get_default_purchase_flow(db: AsyncSession) -> Optional[ApprovalFlow]:
-    """Get the default purchase request approval flow"""
-    result = await db.execute(
-        select(ApprovalFlow).where(
-            ApprovalFlow.applicable_to == "purchase_request",
-            ApprovalFlow.is_active == True
-        ).order_by(ApprovalFlow.id).limit(1)
-    )
-    return result.scalar_one_or_none()
+async def _validate_refs(
+    db: AsyncSession, category_id: int | None, supplier_id: int | None
+) -> None:
+    if category_id is not None and await db.get(Category, category_id) is None:
+        raise HTTPException(status_code=404, detail="分类不存在")
+    if supplier_id is not None and await db.get(Supplier, supplier_id) is None:
+        raise HTTPException(status_code=404, detail="供应商不存在")
 
 
-async def generate_asset_code(db: AsyncSession) -> str:
-    """Generate a unique asset code like AST-202603-001"""
-    now = datetime.utcnow()
-    prefix = now.strftime("%Y%m")
-    result = await db.execute(
-        select(func.max(Asset.asset_code)).where(Asset.asset_code.like(f"AST-{prefix}%"))
-    )
-    last = result.scalar() or f"AST-{prefix}000"
-    seq = int(last.split("-")[-1]) + 1
-    return f"AST-{prefix}{seq:03d}"
-
-
-@router.get("")
+@router.get("", response_model=PurchaseRequestListResponse)
 async def list_purchase_requests(
-    keyword: Optional[str] = Query(None, description="搜索关键词"),
-    status: Optional[str] = Query(None, description="状态"),
-    page: int = Query(1, ge=1),
-    page_size: int = Query(20, ge=1, le=100),
+    keyword: str | None = Query(default=None, max_length=100),
+    status_filter: str | None = Query(default=None, alias="status", max_length=30),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_active_user)
-):
-    query = select(PurchaseRequest)
-
+    ctx: PermissionContext = Depends(get_permission_context),
+) -> PurchaseRequestListResponse:
+    clauses = []
     if keyword:
-        query = query.where(
-            PurchaseRequest.title.ilike(f"%{keyword}%") |
-            PurchaseRequest.description.ilike(f"%{keyword}%")
+        like = f"%{keyword.strip()}%"
+        clauses.append(
+            PurchaseRequest.title.ilike(like) | PurchaseRequest.description.ilike(like)
         )
-    if status:
-        query = query.where(PurchaseRequest.status == status)
+    if status_filter:
+        try:
+            clauses.append(PurchaseRequest.status == PurchaseRequestStatus(status_filter))
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=f"无效的状态：{status_filter}") from exc
+    scope = purchase_scope_condition(ctx, PurchaseRequest)
+    if scope is not None:
+        clauses.append(scope)
 
-    # Count total
-    count_query = select(func.count()).select_from(query.subquery())
-    total_result = await db.execute(count_query)
-    total = total_result.scalar()
+    total = int(
+        (
+            await db.execute(
+                select(func.count()).select_from(PurchaseRequest).where(*clauses)
+            )
+        ).scalar_one()
+    )
+    rows = (
+        await db.execute(
+            select(PurchaseRequest)
+            .where(*clauses)
+            .order_by(PurchaseRequest.created_at.desc(), PurchaseRequest.id.desc())
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+        )
+    ).scalars().all()
+    return PurchaseRequestListResponse(total=total, items=[_to_response(r) for r in rows])
 
-    # Pagination
-    query = query.offset((page - 1) * page_size).limit(page_size)
-    result = await db.execute(query)
-    items = result.scalars().all()
 
-    return {"total": total, "items": items}
-
-
-@router.get("/pending")
+@router.get("/pending", response_model=PurchaseRequestListResponse)
 async def list_pending_requests(
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_active_user)
-):
-    """获取待审批的采购申请"""
-    query = select(PurchaseRequest).where(
-        PurchaseRequest.status == PurchaseRequestStatus.PENDING
-    ).order_by(PurchaseRequest.created_at.desc())
-    result = await db.execute(query)
-    items = result.scalars().all()
-    return items
+    _ctx: PermissionContext = Depends(get_permission_context),
+) -> PurchaseRequestListResponse:
+    clause = PurchaseRequest.status == PurchaseRequestStatus.PENDING
+    total = int(
+        (
+            await db.execute(
+                select(func.count()).select_from(PurchaseRequest).where(clause)
+            )
+        ).scalar_one()
+    )
+    rows = (
+        await db.execute(
+            select(PurchaseRequest)
+            .where(clause)
+            .order_by(PurchaseRequest.created_at.desc(), PurchaseRequest.id.desc())
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+        )
+    ).scalars().all()
+    return PurchaseRequestListResponse(total=total, items=[_to_response(r) for r in rows])
 
 
-@router.get("/{request_id}")
+@router.get("/{request_id}", response_model=PurchaseRequestResponse)
 async def get_purchase_request(
     request_id: int,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_active_user)
-):
-    result = await db.execute(select(PurchaseRequest).where(PurchaseRequest.id == request_id))
-    purchase_request = result.scalar_one_or_none()
-    if not purchase_request:
-        raise HTTPException(status_code=404, detail="采购申请不存在")
-    return purchase_request
+    ctx: PermissionContext = Depends(get_permission_context),
+) -> PurchaseRequestResponse:
+    return _to_response(await _get_visible_or_404(db, request_id, ctx))
 
 
-@router.post("")
+@router.post("", response_model=PurchaseRequestResponse, status_code=201)
 async def create_purchase_request(
     request_in: PurchaseRequestCreate,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_admin)
-):
-    purchase_request = PurchaseRequest(
+    actor: User = Depends(get_current_active_user),
+    _ctx: PermissionContext = Depends(get_permission_context),
+) -> PurchaseRequestResponse:
+    await _validate_refs(db, request_in.category_id, request_in.supplier_id)
+
+    pr = PurchaseRequest(
         **request_in.model_dump(),
-        requester_id=current_user.id,
-        status=PurchaseRequestStatus.DRAFT
+        requester_id=actor.id,
+        status=PurchaseRequestStatus.DRAFT,
     )
-    db.add(purchase_request)
+    db.add(pr)
+    await db.flush()
+    await log_action(
+        db,
+        biz_type="purchase_requests",
+        biz_id=pr.id,
+        action="CREATE",
+        actor=actor,
+        after=snapshot(pr, _PR_FIELDS),
+        summary=f"创建采购申请：{pr.title}",
+    )
     await db.commit()
-    await db.refresh(purchase_request)
-    return purchase_request
+    await db.refresh(pr)
+    return _to_response(pr)
 
 
-@router.put("/{request_id}")
+@router.put("/{request_id}", response_model=PurchaseRequestResponse)
 async def update_purchase_request(
     request_id: int,
     request_in: PurchaseRequestUpdate,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_admin)
-):
-    result = await db.execute(select(PurchaseRequest).where(PurchaseRequest.id == request_id))
-    purchase_request = result.scalar_one_or_none()
-    if not purchase_request:
-        raise HTTPException(status_code=404, detail="采购申请不存在")
+    actor: User = Depends(get_current_active_user),
+    ctx: PermissionContext = Depends(get_permission_context),
+) -> PurchaseRequestResponse:
+    pr = await _get_visible_or_404(db, request_id, ctx)
+    if pr.requester_id != actor.id and not ctx.has("purchases:approve"):
+        raise HTTPException(status_code=403, detail="无权修改此申请")
+    if pr.status not in (PurchaseRequestStatus.DRAFT, PurchaseRequestStatus.REJECTED):
+        raise HTTPException(status_code=400, detail="只有草稿或被驳回的申请可以修改")
 
-    # Only requester can update draft
-    if purchase_request.requester_id != current_user.id and not current_user.is_superuser:
-        raise HTTPException(status_code=403, detail="无权限修改此申请")
+    changes = request_in.model_dump(exclude_unset=True)
+    await _validate_refs(db, changes.get("category_id"), changes.get("supplier_id"))
 
-    update_data = request_in.model_dump(exclude_unset=True)
+    before = snapshot(pr, _PR_FIELDS)
+    for key, value in changes.items():
+        setattr(pr, key, value)
 
-    # Validate status enum if provided
-    if 'status' in update_data:
-        try:
-            update_data['status'] = PurchaseRequestStatus(update_data['status'])
-        except ValueError:
-            raise HTTPException(status_code=400, detail=f"无效的采购状态: {update_data['status']}")
-
-    for key, value in update_data.items():
-        setattr(purchase_request, key, value)
-
+    await log_action(
+        db,
+        biz_type="purchase_requests",
+        biz_id=pr.id,
+        action="UPDATE",
+        actor=actor,
+        before=before,
+        after=snapshot(pr, _PR_FIELDS),
+        summary=f"更新采购申请：{pr.title}",
+    )
     await db.commit()
-    await db.refresh(purchase_request)
-    return purchase_request
+    await db.refresh(pr)
+    return _to_response(pr)
+
+
+@router.delete("/{request_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_purchase_request(
+    request_id: int,
+    db: AsyncSession = Depends(get_db),
+    actor: User = Depends(get_current_active_user),
+    ctx: PermissionContext = Depends(get_permission_context),
+) -> None:
+    pr = await _get_visible_or_404(db, request_id, ctx)
+    if pr.requester_id != actor.id and not ctx.has("purchases:approve"):
+        raise HTTPException(status_code=403, detail="无权删除此申请")
+    if pr.status != PurchaseRequestStatus.DRAFT:
+        raise HTTPException(status_code=400, detail="只有草稿状态的申请可以删除")
+
+    await log_action(
+        db,
+        biz_type="purchase_requests",
+        biz_id=pr.id,
+        action="DELETE",
+        actor=actor,
+        before=snapshot(pr, _PR_FIELDS),
+        summary=f"删除采购申请：{pr.title}",
+    )
+    await db.delete(pr)
+    await db.commit()
 
 
 @router.post("/{request_id}/submit")
 async def submit_purchase_request(
     request_id: int,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_admin)
-):
-    """提交采购申请并创建审批实例"""
-    result = await db.execute(select(PurchaseRequest).where(PurchaseRequest.id == request_id))
-    purchase_request = result.scalar_one_or_none()
-    if not purchase_request:
+    actor: User = Depends(get_current_active_user),
+    ctx: PermissionContext = Depends(get_permission_context),
+) -> dict:
+    pr = await purchase_service.lock_purchase_request(db, request_id)
+    if pr is None:
         raise HTTPException(status_code=404, detail="采购申请不存在")
+    if pr.requester_id != actor.id and not ctx.has("purchases:approve"):
+        raise HTTPException(status_code=403, detail="只能提交自己创建的申请")
 
-    if purchase_request.requester_id != current_user.id:
-        raise HTTPException(status_code=403, detail="无权限操作此申请")
-
-    if purchase_request.status != PurchaseRequestStatus.DRAFT:
-        raise HTTPException(status_code=400, detail="只能提交草稿状态的申请")
-
-    # Get default approval flow
-    flow = await get_default_purchase_flow(db)
-    if not flow:
-        raise HTTPException(status_code=400, detail="未配置审批流程，请先创建采购审批流程")
-
-    # Create approval instance
-    total_steps = len(flow.steps) if flow.steps else 1
-    instance_no = await generate_instance_no(db)
-
-    approval_instance = ApprovalInstance(
-        flow_id=flow.id,
-        instance_no=instance_no,
-        biz_type="purchase_request",
-        biz_id=purchase_request.id,
-        applicant_id=current_user.id,
-        applicant_name=current_user.full_name or current_user.username,
-        current_step=1,
-        status="pending",
-        approval_chain=[],
-        total_steps=total_steps,
-    )
-    db.add(approval_instance)
-
-    purchase_request.status = PurchaseRequestStatus.PENDING
+    instance = await purchase_service.submit(db, pr, actor)
     await db.commit()
-    await db.refresh(purchase_request)
-    await db.refresh(approval_instance)
+    await db.refresh(pr)
+    await db.refresh(instance)
     return {
-        "purchase_request": purchase_request,
+        "purchase_request": _to_response(pr),
         "approval_instance": {
-            "id": approval_instance.id,
-            "instance_no": approval_instance.instance_no,
-            "status": approval_instance.status,
-            "current_step": approval_instance.current_step,
-            "total_steps": approval_instance.total_steps,
-        }
+            "id": instance.id,
+            "instance_no": instance.instance_no,
+            "status": instance.status,
+            "current_step": instance.current_step,
+            "total_steps": instance.total_steps,
+        },
     }
-
-
-@router.post("/{request_id}/approve")
-async def approve_purchase_request(
-    request_id: int,
-    comment: Optional[str] = None,
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_admin)
-):
-    """审批通过采购申请（仅管理员）- 通过审批实例工作流"""
-
-    result = await db.execute(select(PurchaseRequest).where(PurchaseRequest.id == request_id))
-    purchase_request = result.scalar_one_or_none()
-    if not purchase_request:
-        raise HTTPException(status_code=404, detail="采购申请不存在")
-
-    if purchase_request.status != PurchaseRequestStatus.PENDING:
-        raise HTTPException(status_code=400, detail="只能审批待处理状态的申请")
-
-    # Find corresponding approval instance
-    instance_result = await db.execute(
-        select(ApprovalInstance).where(
-            ApprovalInstance.biz_type == "purchase_request",
-            ApprovalInstance.biz_id == purchase_request.id,
-            ApprovalInstance.status == "pending"
-        )
-    )
-    instance = instance_result.scalar_one_or_none()
-
-    if instance:
-        # Record approval
-        approval_record = {
-            "step": instance.current_step,
-            "approver": current_user.full_name or current_user.username,
-            "approver_id": current_user.id,
-            "action": "approve",
-            "comment": comment,
-            "time": datetime.utcnow().isoformat(),
-        }
-        chain = list(instance.approval_chain or [])
-        chain.append(approval_record)
-        instance.approval_chain = chain
-
-        # Check if all steps completed
-        if instance.total_steps and instance.current_step >= instance.total_steps:
-            instance.status = "approved"
-            purchase_request.status = PurchaseRequestStatus.APPROVED
-            purchase_request.approver_comment = comment
-            purchase_request.approved_at = datetime.utcnow()
-        else:
-            instance.current_step += 1
-
-    else:
-        # Fallback: direct approval if no instance exists (backward compatibility)
-        purchase_request.status = PurchaseRequestStatus.APPROVED
-        purchase_request.approver_comment = comment
-        purchase_request.approved_at = datetime.utcnow()
-
-    await db.commit()
-    await db.refresh(purchase_request)
-    return purchase_request
-
-
-@router.post("/{request_id}/reject")
-async def reject_purchase_request(
-    request_id: int,
-    comment: Optional[str] = None,
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_admin)
-):
-    """拒绝采购申请（仅管理员）- 通过审批实例工作流"""
-
-    result = await db.execute(select(PurchaseRequest).where(PurchaseRequest.id == request_id))
-    purchase_request = result.scalar_one_or_none()
-    if not purchase_request:
-        raise HTTPException(status_code=404, detail="采购申请不存在")
-
-    if purchase_request.status != PurchaseRequestStatus.PENDING:
-        raise HTTPException(status_code=400, detail="只能拒绝待处理状态的申请")
-
-    # Find corresponding approval instance
-    instance_result = await db.execute(
-        select(ApprovalInstance).where(
-            ApprovalInstance.biz_type == "purchase_request",
-            ApprovalInstance.biz_id == purchase_request.id,
-            ApprovalInstance.status == "pending"
-        )
-    )
-    instance = instance_result.scalar_one_or_none()
-
-    if instance:
-        # Record rejection
-        approval_record = {
-            "step": instance.current_step,
-            "approver": current_user.full_name or current_user.username,
-            "approver_id": current_user.id,
-            "action": "reject",
-            "comment": comment,
-            "time": datetime.utcnow().isoformat(),
-        }
-        chain = list(instance.approval_chain or [])
-        chain.append(approval_record)
-        instance.approval_chain = chain
-        instance.status = "rejected"
-
-    purchase_request.status = PurchaseRequestStatus.REJECTED
-    purchase_request.approver_comment = comment
-    await db.commit()
-    await db.refresh(purchase_request)
-    return purchase_request
 
 
 @router.post("/{request_id}/purchase")
 async def mark_as_purchased(
     request_id: int,
-    actual_price: Optional[float] = None,
+    payload: PurchaseActionRequest | None = None,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_admin)
-):
-    """标记为已采购（仅管理员）- 同时自动在资产表中创建资产记录"""
-
-    result = await db.execute(select(PurchaseRequest).where(PurchaseRequest.id == request_id))
-    purchase_request = result.scalar_one_or_none()
-    if not purchase_request:
+    actor: User = Depends(get_current_active_user),
+    _ctx: PermissionContext = Depends(get_permission_context),
+) -> dict:
+    """approved -> purchased, creating the asset in the same transaction."""
+    pr = await purchase_service.lock_purchase_request(db, request_id)
+    if pr is None:
         raise HTTPException(status_code=404, detail="采购申请不存在")
 
-    if purchase_request.status != PurchaseRequestStatus.APPROVED:
-        raise HTTPException(status_code=400, detail="只能标记已审批的申请")
+    settings_row = await db.get(SystemSettings, 1)
+    prefix = (settings_row.asset_code_prefix if settings_row else None) or "AST"
 
-    purchase_request.status = PurchaseRequestStatus.PURCHASED
-    if actual_price is not None:
-        purchase_request.actual_price = actual_price
-    purchase_request.purchased_at = datetime.utcnow()
-
-    # ── 自动创建资产记录 ──────────────────────────────────────────────
-    asset_code = await generate_asset_code(db)
-    asset = Asset(
-        name=purchase_request.title,
-        asset_code=asset_code,
-        category_id=purchase_request.category_id,
-        supplier_id=purchase_request.supplier_id,
-        department_id=getattr(purchase_request, 'department_id', None),
-        purchase_date=datetime.utcnow().date(),
-        purchase_price=purchase_request.actual_price or purchase_request.estimated_price,
-        status=AssetStatus.IDLE,
-        description=f"来源于采购申请单：{purchase_request.title} (ID: {purchase_request.id})",
+    asset = await purchase_service.mark_purchased(
+        db,
+        pr,
+        actor,
+        actual_price=payload.actual_price if payload else None,
+        asset_code_prefix=prefix,
     )
-    db.add(asset)
-    await db.flush()  # 获取 asset.id
-
-    # 写入审计日志
-    from app.services.audit_service import log_action
-    await log_action(
-        db=db,
-        biz_type="assets",
-        biz_id=asset.id,
-        action="CREATE",
-        actor=current_user,
-        before=None,
-        after={"id": asset.id, "name": asset.name, "asset_code": asset.asset_code},
-        asset_code=asset.asset_code,
-        summary=f"采购入库自动创建：{asset.name}",
-    )
-    # ─────────────────────────────────────────────────────────────────
-
     await db.commit()
-    await db.refresh(purchase_request)
-    return purchase_request
-
-
-@router.delete("/{request_id}")
-async def delete_purchase_request(
-    request_id: int,
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_admin)
-):
-    """删除采购申请（仅草稿状态）"""
-    result = await db.execute(select(PurchaseRequest).where(PurchaseRequest.id == request_id))
-    purchase_request = result.scalar_one_or_none()
-    if not purchase_request:
-        raise HTTPException(status_code=404, detail="采购申请不存在")
-
-    if purchase_request.requester_id != current_user.id and not current_user.is_superuser:
-        raise HTTPException(status_code=403, detail="无权限删除此申请")
-
-    if purchase_request.status != PurchaseRequestStatus.DRAFT:
-        raise HTTPException(status_code=400, detail="只能删除草稿状态的申请")
-
-    await db.delete(purchase_request)
-    await db.commit()
-    return {"message": "删除成功"}
+    await db.refresh(pr)
+    return {
+        "purchase_request": _to_response(pr),
+        "asset": {"id": asset.id, "asset_code": asset.asset_code, "name": asset.name},
+    }

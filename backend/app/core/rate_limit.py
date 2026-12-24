@@ -1,149 +1,109 @@
+"""Sliding-window rate limiting as a FastAPI dependency.
+
+The previous implementation was a decorator that scanned positional arguments
+for the `Request` object. FastAPI calls endpoints with keyword arguments only,
+so the limiter never fired and login had no brute-force protection at all.
 """
-Redis-based rate limiter for brute force protection.
-"""
+from __future__ import annotations
+
+import logging
 import time
-from functools import wraps
-from fastapi import HTTPException, Request, status
-import redis.asyncio as redis
+
+from fastapi import Depends, HTTPException, Request, status
+
 from app.core.config import settings
+from app.core.redis import get_redis, init_redis
+
+logger = logging.getLogger(__name__)
+
+_UNIT_SECONDS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
+_UNIT_WORDS = {"second": 1, "minute": 60, "hour": 3600, "day": 86400}
 
 
-class RateLimiter:
-    """Redis-based sliding window rate limiter."""
-    
-    def __init__(self, redis_url: str):
-        self.redis_url = redis_url
-        self._redis: redis.Redis = None
-    
-    async def get_redis(self) -> redis.Redis:
-        if self._redis is None:
-            self._redis = redis.from_url(self.redis_url, decode_responses=True)
-        return self._redis
-    
-    async def close(self):
-        if self._redis:
-            await self._redis.close()
-            self._redis = None
-    
-    async def is_rate_limited(self, key: str, limit: int, window: int) -> tuple[bool, int]:
-        """
-        Check if key is rate limited.
-        Returns (is_limited, remaining).
-        Uses sliding window counter algorithm.
-        """
-        r = await self.get_redis()
-        now = time.time()
-        window_start = now - window
-        
-        pipe = r.pipeline()
-        # Remove old entries outside the window
-        pipe.zremrangebyscore(key, 0, window_start)
-        # Count current requests in window
-        pipe.zcard(key)
-        # Add current request
-        pipe.zadd(key, {str(now): now})
-        # Set expiry
-        pipe.expire(key, window)
-        results = await pipe.execute()
-        
-        current_count = results[1]
-        remaining = max(0, limit - current_count - 1)
-        
-        if current_count >= limit:
-            return True, remaining
-        return False, remaining
+def parse_limit(limit: str) -> tuple[int, int]:
+    """Parse "20/minute", "10/5m", "3/1h", "2/30s" into (count, window_seconds).
 
-
-# Global rate limiter instance
-_rate_limiter: RateLimiter = None
-
-
-def get_rate_limiter() -> RateLimiter:
-    global _rate_limiter
-    if _rate_limiter is None:
-        _rate_limiter = RateLimiter(settings.REDIS_URL)
-    return _rate_limiter
-
-
-async def close_rate_limiter():
-    global _rate_limiter
-    if _rate_limiter:
-        await _rate_limiter.close()
-        _rate_limiter = None
-
-
-def rate_limit(limit: str = "5/minute"):
+    Raises ValueError for anything else so a typo in configuration fails loudly
+    instead of silently disabling the limiter.
     """
-    Decorator to apply rate limiting to an endpoint.
-    limit format: "count/window" where window is a number followed by s/m/h/d
-    e.g., "5/minute", "10/5m", "3/1h"
-    """
-    def parse_limit(limit_str: str) -> tuple[int, int]:
-        """Parse limit string into (count, window_seconds).
-        
-        Supported window formats:
-        - "5/minute", "5/minutes" → 5 requests per 60 seconds
-        - "10/m"               → 10 requests per 60 seconds
-        - "3/1h", "3/hour"    → 3 requests per 3600 seconds
-        """
-        count_str, window_str = limit_str.split("/")
+    count_str, sep, window_str = limit.partition("/")
+    if not sep:
+        raise ValueError(f"无法解析限流配置: {limit}")
+    try:
         count = int(count_str)
-        
-        # Normalize: strip trailing 's' from words like 'minutes'/'hours'
-        normalized = window_str.rstrip("s")  # "minutes" → "minute"
-        unit = normalized[-1]
-        value_str = normalized[:-1]
-        
-        if not value_str.isdigit():
-            # Full word without trailing s, e.g. "minute" → value=1
-            value = 1
-            unit = normalized  # use full word as key
-        else:
-            value = int(value_str)
-        
-        multipliers = {"s": 1, "m": 60, "h": 3600, "d": 86400, "minute": 60, "hour": 3600, "day": 86400}
-        if unit not in multipliers:
-            raise ValueError(f"Invalid time unit: {unit}")
-        window_seconds = value * multipliers[unit]
-        return count, window_seconds
-    
+    except ValueError:
+        raise ValueError(f"无法解析限流配置: {limit}") from None
+    if count <= 0:
+        raise ValueError(f"无法解析限流配置: {limit}")
+
+    window = window_str.strip().lower()
+    if not window:
+        raise ValueError(f"无法解析限流配置: {limit}")
+
+    # Word form, with or without a plural "s": minute / minutes.
+    word = window[:-1] if window.endswith("s") and window[:-1] in _UNIT_WORDS else window
+    if word in _UNIT_WORDS:
+        return count, _UNIT_WORDS[word]
+
+    # Compact form: <number><unit>, e.g. 30s, 5m, 1h, 1d.
+    if len(window) < 2:
+        raise ValueError(f"无法解析限流配置: {limit}")
+    unit, value_str = window[-1], window[:-1]
+    if unit not in _UNIT_SECONDS or not value_str.isdigit():
+        raise ValueError(f"无法解析限流配置: {limit}")
+    seconds = int(value_str) * _UNIT_SECONDS[unit]
+    if seconds <= 0:
+        raise ValueError(f"无法解析限流配置: {limit}")
+    return count, seconds
+
+
+def client_ip(request: Request) -> str:
+    """Resolve the caller IP, trusting proxy headers only when configured."""
+    if settings.TRUST_PROXY_HEADERS:
+        real_ip = request.headers.get("x-real-ip")
+        if real_ip:
+            return real_ip.strip()
+        forwarded = request.headers.get("x-forwarded-for")
+        if forwarded:
+            return forwarded.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
+async def _hit(key: str, limit: int, window: int) -> tuple[bool, int]:
+    """Record a hit and report (is_limited, retry_after_seconds)."""
+    client = get_redis() or await init_redis()
+    if client is None:
+        return False, 0
+    now = time.time()
+    try:
+        async with client.pipeline(transaction=True) as pipe:
+            pipe.zremrangebyscore(key, 0, now - window)
+            pipe.zadd(key, {f"{now:.6f}": now})
+            pipe.zcard(key)
+            pipe.expire(key, window)
+            _, _, current, _ = await pipe.execute()
+    except Exception as exc:  # fail open, never lock everyone out
+        logger.warning("限流器降级放行（Redis 异常）：%s", exc)
+        return False, 0
+    if current > limit:
+        return True, window
+    return False, 0
+
+
+def rate_limit(limit: str, scope: str):
+    """Build a dependency enforcing `limit` per client IP for `scope`."""
     count, window = parse_limit(limit)
-    
-    def decorator(func):
-        @wraps(func)
-        async def wrapper(*args, **kwargs):
-            # Extract request from args/kwargs
-            request = None
-            for arg in args:
-                if isinstance(arg, Request):
-                    request = arg
-                    break
-            
-            if request is None:
-                # If no request found, skip rate limiting (shouldn't happen in FastAPI)
-                return await func(*args, **kwargs)
-            
-            # Build rate limit key from IP
-            client_ip = request.client.host if request.client else "unknown"
-            # Use X-Forwarded-For if behind proxy
-            forwarded = request.headers.get("x-forwarded-for")
-            if forwarded:
-                client_ip = forwarded.split(",")[0].strip()
-            
-            key = f"rate_limit:login:{client_ip}"
-            
-            limiter = get_rate_limiter()
-            is_limited, remaining = await limiter.is_rate_limited(key, count, window)
-            
-            if is_limited:
-                raise HTTPException(
-                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                    detail="登录尝试过于频繁，请稍后再试",
-                    headers={"Retry-After": str(window)}
-                )
-            
-            response = await func(*args, **kwargs)
-            return response
-        
-        return wrapper
-    return decorator
+
+    async def dependency(request: Request) -> None:
+        if not settings.RATE_LIMIT_ENABLED:
+            return
+        key = f"rl:{scope}:{client_ip(request)}"
+        limited, retry_after = await _hit(key, count, window)
+        if limited:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="操作过于频繁，请稍后再试",
+                headers={"Retry-After": str(retry_after)},
+            )
+
+    return Depends(dependency)

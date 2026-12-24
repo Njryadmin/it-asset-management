@@ -48,4 +48,8 @@ htmlcov/
 *.tsbuildinfo
 node_modules/
 dist/
-package-lock.json
+
+# Deployment
+deploy/ssl/*
+!deploy/ssl/.gitkeep
+backup/

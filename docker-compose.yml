@@ -1,117 +1,163 @@
-version: '3.8'
+# ============================================================
+# IT 资产管理系统 —— 生产部署编排
+# ============================================================
+# 使用前：
+#   1. cp .env.example .env  并填写 SECRET_KEY / POSTGRES_PASSWORD
+#   2. docker compose config      # 校验变量已全部提供
+#   3. docker compose up -d --build
+#
+# 端口策略：仅前端容器对外发布一个端口；PostgreSQL / Redis / 后端 API 只存在于
+# internal 网络（无网关、不可出网、宿主机不可直连），避免与宿主机既有服务冲突。
+# ============================================================
+name: itasset
 
-# ============================================================
-# IT 资产管理系统 - Docker Compose 配置
-# ============================================================
-# 使用说明：
-#   1. 默认配置可直接运行: docker-compose up -d
-#   2. 生产环境请修改以下环境变量:
-#      - SECRET_KEY（后端 JWT 密钥，必须更换）
-#      - POSTGRES_PASSWORD（数据库密码，必须更换）
-#   3. 完整环境变量说明见 README 或下方注释
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
 
 services:
   postgres:
     image: postgres:15-alpine
+    restart: unless-stopped
+    stop_grace_period: 30s
     environment:
-      # 数据库用户名
-      POSTGRES_USER: postgres
-      # 数据库密码（生产环境请修改）
-      POSTGRES_PASSWORD: postgres
-      # 数据库名称
-      POSTGRES_DB: itasset
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD 必须在 .env 中设置}
+      POSTGRES_DB: ${POSTGRES_DB:-itasset}
+      TZ: ${TZ:-Asia/Shanghai}
     volumes:
-      # 数据持久化目录，删除容器后数据保留
-      - postgres_data:/var/lib/postgresql/data
-    ports:
-      # PostgreSQL 端口映射（宿主机:容器）
-      - "5432:5432"
+      - pgdata:/var/lib/postgresql/data
     healthcheck:
-      # 健康检查：容器启动后每10秒检查一次 PostgreSQL 是否就绪
-      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-postgres} -d $${POSTGRES_DB:-itasset}"]
       interval: 10s
       timeout: 5s
-      retries: 5
+      retries: 10
+      start_period: 20s
+    networks:
+      - internal
+    logging: *default-logging
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1G
 
   redis:
     image: redis:7-alpine
-    ports:
-      # Redis 端口映射（宿主机:容器）
-      - "6379:6379"
+    restart: unless-stopped
+    # AOF 持久化：登出吊销（jti）与登录限流计数在重启后仍然有效
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --appendfsync
+      - everysec
+      - --maxmemory
+      - 256mb
+      - --maxmemory-policy
+      - volatile-lru
+    volumes:
+      - redisdata:/data
     healthcheck:
-      # 健康检查：容器启动后每10秒检查一次 Redis 是否就绪
       test: ["CMD", "redis-cli", "ping"]
       interval: 10s
       timeout: 5s
       retries: 5
+      start_period: 10s
+    networks:
+      - internal
+    logging: *default-logging
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 320M
 
   backend:
+    image: itasset-backend:${IMAGE_TAG:-local}
     build:
       context: ./backend
       dockerfile: Dockerfile
-    ports:
-      # 后端 API 端口（宿主机:容器）
-      - "8000:8000"
+    restart: unless-stopped
+    stop_grace_period: 30s
+    security_opt:
+      - no-new-privileges:true
+    env_file:
+      - .env
     environment:
-      # ---------- 数据库配置 ----------
-      # PostgreSQL 主机名（对应 docker-compose service 名称）
-      - POSTGRES_SERVER=postgres
-      - POSTGRES_USER=postgres
-      # 数据库密码（生产环境必须修改）
-      - POSTGRES_PASSWORD=postgres
-      - POSTGRES_DB=itasset
-      - POSTGRES_PORT=5432
-
-      # ---------- Redis 配置 ----------
-      # Redis 主机名（对应 docker-compose service 名称）
-      - REDIS_HOST=redis
-      - REDIS_PORT=6379
-
-      # ---------- 安全配置 ----------
-      # JWT 签名密钥（生产环境必须更换为随机字符串，建议 32 位以上）
-      # 生成方式: python -c "import secrets; print(secrets.token_hex(32))"
-      - SECRET_KEY=your-secret-key-change-in-production
+      # 容器内服务名固定，不接受 .env 覆盖，避免误指向宿主机端口
+      POSTGRES_SERVER: postgres
+      POSTGRES_PORT: "5432"
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      STATIC_DIR: /app/static
+      APP_ENV: ${APP_ENV:-production}
     volumes:
-      # 静态文件持久化（上传的 Logo/Favicon 等，删除容器后保留）
-      - static_data:/app/static
+      - static:/app/static
     depends_on:
-      # 等待 PostgreSQL 和 Redis 健康检查通过后再启动
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
-    command: >
-      sh -c "sleep 5 &&
-             gunicorn --bind 0.0.0.0:8000 -k uvicorn.workers.UvicornWorker app.main:app --workers 2"
+    networks:
+      - internal
+    logging: *default-logging
+    deploy:
+      resources:
+        limits:
+          cpus: "1.5"
+          memory: 1G
 
   frontend:
+    image: itasset-frontend:${IMAGE_TAG:-local}
     build:
       context: ./frontend
       dockerfile: Dockerfile
-    ports:
-      # 前端页面端口（宿主机:容器）
-      # HTTPS 端口映射（SSL 启用时使用）
-      - "3030:80"
-      - "30443:443"
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
     environment:
-      # ---------- SSL 配置（可选） ----------
-      # SSL 证书路径（容器内），设置为空则禁用 HTTPS
-      # 示例: /etc/nginx/ssl/cert.pem
-      - NGINX_SERVER_NAME=${NGINX_SERVER_NAME:-localhost}
-      # SSL 证书和私钥（需同时设置才会启用 HTTPS）
-      - SSL_CERT_PATH=${SSL_CERT_PATH:-}
-      - SSL_KEY_PATH=${SSL_KEY_PATH:-}
-      # CA 证书链（可选）
-      - SSL_CA_PATH=${SSL_CA_PATH:-}
+      NGINX_SERVER_NAME: ${NGINX_SERVER_NAME:-_}
+      SSL_CERT_PATH: ${SSL_CERT_PATH:-}
+      SSL_KEY_PATH: ${SSL_KEY_PATH:-}
+      SSL_CA_PATH: ${SSL_CA_PATH:-}
+    ports:
+      # 唯一对外端口。BIND_ADDRESS 设为 NAS 局域网 IP 即可只在局域网暴露。
+      - "${BIND_ADDRESS:-0.0.0.0}:${FRONTEND_PORT:-13080}:80"
     volumes:
-      # SSL 证书目录
-      - /www:/etc/nginx/ssl:ro
+      # 仅在启用 HTTPS 时挂载证书目录；未启用时该目录可以不存在
+      - ${SSL_DIR:-./deploy/ssl}:/etc/nginx/ssl:ro
     depends_on:
-      # 等待后端启动后再构建前端（避免前端构建时后端未就绪）
-      - backend
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:80/ || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    networks:
+      - internal
+      - edge
+    logging: *default-logging
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
+
+networks:
+  # 仅前端接入，用于发布端口
+  edge:
+    driver: bridge
+  # 数据库 / 缓存 / API 所在网络：无网关、不可出网、宿主机不可直连
+  internal:
+    driver: bridge
+    internal: true
 
 volumes:
-  # PostgreSQL 数据持久化卷（删除容器后数据不丢失）
-  postgres_data:
-  # 静态文件持久化卷（Logo/Favicon/上传文件等）
-  static_data:
+  pgdata:
+  redisdata:
+  static:

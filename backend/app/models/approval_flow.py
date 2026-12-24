@@ -9,7 +9,7 @@ class ApprovalFlow(Base):
 
     id = Column(BigInteger, primary_key=True)
     name = Column(String(200), nullable=False)  # "采购审批流"
-    flow_code = Column(String(50), nullable=False, unique=True)
+    flow_code = Column(String(50), nullable=False, unique=True, index=True)
     applicable_to = Column(String(50), nullable=False)  # purchase_request
     steps = Column(JSONB, nullable=False)  # [{"step":1,"role":"admin","threshold":0}]
     is_active = Column(Boolean, default=True)

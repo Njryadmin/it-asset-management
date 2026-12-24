@@ -1,40 +1,37 @@
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, File
-from fastapi.responses import FileResponse
-from pydantic import BaseModel
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
-from typing import Dict, Any, Optional
+"""System settings, branding assets and the caller's own profile."""
+from __future__ import annotations
+
+import logging
 import os
 import uuid
-import shutil
+from pathlib import Path
 
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.auth import get_current_active_user, get_permission_context
+from app.core.config import settings
 from app.core.database import get_db
-from app.models import User, SystemSettings
-from app.api.v1.endpoints.auth import get_current_active_user
-from app.core.security import get_password_hash, verify_password
+from app.core.rbac import PermissionContext
+from app.core.security import (
+    PasswordPolicyError,
+    create_access_token,
+    hash_password,
+    validate_password_strength,
+    verify_password,
+)
+from app.models.models import User
+from app.models.system_settings import SystemSettings
+from app.schemas.schemas import Token
+from app.services.audit_service import log_action, snapshot
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/settings", tags=["系统设置"])
 
-# Static directory for uploads (configurable via environment)
-STATIC_DIR = os.environ.get("STATIC_DIR", "/app/static")
-
-# Default settings (used only when DB has no record)
-DEFAULT_SETTINGS: Dict[str, Any] = {
-    "system_name": "IT资产管理系统",
-    "site_title": "IT资产管理系统",
-    "site_description": "高效的IT资产管理系统",
-    "company_name": "",
-    "contact_email": "",
-    "contact_phone": "",
-    "asset_code_prefix": "ASSET",
-    "auto_backup": True,
-    "backup_retention_days": 30,
-    "logo_url": "",
-    "favicon_url": ""
-}
-
-# Theme presets
-THEMES: Dict[str, Any] = {
+THEMES: dict[str, dict] = {
     "default": {
         "name": "默认主题",
         "primary": "#1AAD19",
@@ -52,7 +49,7 @@ THEMES: Dict[str, Any] = {
         "card_bg": "#ffffff",
         "text_primary": "#333333",
         "text_secondary": "#666666",
-        "text_placeholder": "#999999",
+        "text_placeholder": "#64748B",
         "border_color": "#E5E5E5",
         "border_light": "#F0F0F0",
         "shadow": "0 2px 12px rgba(0,0,0,0.06)",
@@ -75,7 +72,7 @@ THEMES: Dict[str, Any] = {
         "card_bg": "#252525",
         "text_primary": "#FFFFFF",
         "text_secondary": "#A0A0A0",
-        "text_placeholder": "#6B6B6B",
+        "text_placeholder": "#9CA3AF",
         "border_color": "#3A3A3C",
         "border_light": "#2D2D2D",
         "shadow": "0 2px 8px rgba(0,0,0,0.3)",
@@ -83,123 +80,41 @@ THEMES: Dict[str, Any] = {
     },
 }
 
+_SETTINGS_FIELDS = [
+    "system_name", "site_title", "site_description", "company_name",
+    "contact_email", "contact_phone", "asset_code_prefix", "auto_backup",
+    "backup_retention_days", "logo_url", "favicon_url", "announcement",
+    "announcement_enabled",
+]
 
-async def get_or_create_settings(db: AsyncSession) -> SystemSettings:
-    """Get existing settings or create default one"""
-    result = await db.execute(select(SystemSettings))
-    settings = result.scalar_one_or_none()
-    if not settings:
-        settings = SystemSettings(**DEFAULT_SETTINGS)
-        db.add(settings)
-        await db.commit()
-        await db.refresh(settings)
-    return settings
-
-
-def settings_to_dict(settings: SystemSettings) -> Dict[str, Any]:
-    """Convert SystemSettings model to dict"""
-    return {
-        "system_name": settings.system_name,
-        "site_title": settings.site_title,
-        "site_description": settings.site_description,
-        "company_name": settings.company_name,
-        "contact_email": settings.contact_email,
-        "contact_phone": settings.contact_phone,
-        "asset_code_prefix": settings.asset_code_prefix,
-        "auto_backup": settings.auto_backup,
-        "backup_retention_days": settings.backup_retention_days,
-        "logo_url": settings.logo_url,
-        "favicon_url": settings.favicon_url,
-        "announcement": settings.announcement or "",
-        "announcement_enabled": settings.announcement_enabled or False,
-        "version": settings.version or "v2.0.0",
-    }
+_MAGIC_BYTES: dict[str, tuple[bytes, ...]] = {
+    "png": (b"\x89PNG\r\n\x1a\n",),
+    "jpg": (b"\xff\xd8\xff",),
+    "jpeg": (b"\xff\xd8\xff",),
+    "webp": (b"RIFF",),
+    "ico": (b"\x00\x00\x01\x00",),
+}
 
 
-@router.get("")
-async def get_settings(
-    db: AsyncSession = Depends(get_db),
-):
-    """获取系统设置（公开接口）"""
-    settings = await get_or_create_settings(db)
-    return settings_to_dict(settings)
-
-
-@router.put("")
-async def update_settings(
-    new_settings: Dict[str, Any],
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_active_user)
-):
-    """更新系统设置"""
-    if not current_user.is_superuser:
-        raise HTTPException(status_code=403, detail="需要管理员权限")
-    
-    settings = await get_or_create_settings(db)
-    
-    allowed_keys = {
-        "system_name", "site_title", "site_description", "company_name", 
-        "contact_email", "contact_phone", "asset_code_prefix", 
-        "auto_backup", "backup_retention_days", "logo_url", "favicon_url",
-        "announcement", "announcement_enabled"
-    }
-    
-    for key, value in new_settings.items():
-        if key in allowed_keys:
-            setattr(settings, key, value)
-    
-    await db.commit()
-    await db.refresh(settings)
-    return {"message": "设置已更新", "settings": settings_to_dict(settings)}
-
-
-@router.get("/themes")
-async def get_themes(
-    current_user: User = Depends(get_current_active_user)
-):
-    """获取主题列表"""
-    return THEMES
-
-
-@router.get("/theme")
-async def get_current_theme(
-    current_user: User = Depends(get_current_active_user)
-):
-    """获取当前主题"""
-    return THEMES.get("default")
-
-
-@router.get("/asset-codes")
-async def get_asset_code_config(
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_active_user)
-):
-    """获取资产编号配置"""
-    settings = await get_or_create_settings(db)
-    prefix = settings.asset_code_prefix or "ASSET"
-    return {
-        "prefix": prefix,
-        "example": f"{prefix}-2026-000001"
-    }
-
-
-@router.get("/profile")
-async def get_user_profile(
-    current_user: User = Depends(get_current_active_user)
-):
-    """获取当前用户信息"""
-    return {
-        "id": current_user.id,
-        "username": current_user.username,
-        "email": current_user.email,
-        "full_name": current_user.full_name,
-        "is_superuser": current_user.is_superuser
-    }
+class SettingsUpdate(BaseModel):
+    system_name: str | None = Field(default=None, max_length=200)
+    site_title: str | None = Field(default=None, max_length=200)
+    site_description: str | None = Field(default=None, max_length=2000)
+    company_name: str | None = Field(default=None, max_length=200)
+    contact_email: str | None = Field(default=None, max_length=100)
+    contact_phone: str | None = Field(default=None, max_length=50)
+    asset_code_prefix: str | None = Field(default=None, max_length=50)
+    auto_backup: bool | None = None
+    backup_retention_days: int | None = Field(default=None, ge=1, le=3650)
+    logo_url: str | None = Field(default=None, max_length=500)
+    favicon_url: str | None = Field(default=None, max_length=500)
+    announcement: str | None = Field(default=None, max_length=2000)
+    announcement_enabled: bool | None = None
 
 
 class ProfileUpdate(BaseModel):
-    email: Optional[str] = None
-    full_name: Optional[str] = None
+    email: str | None = Field(default=None, max_length=100)
+    full_name: str | None = Field(default=None, max_length=100)
 
 
 class PasswordChange(BaseModel):
@@ -207,122 +122,283 @@ class PasswordChange(BaseModel):
     new_password: str
 
 
+async def _get_settings(db: AsyncSession) -> SystemSettings:
+    """The singleton row is seeded at boot; create it defensively if missing."""
+    row = await db.get(SystemSettings, 1)
+    if row is None:
+        row = SystemSettings(id=1)
+        db.add(row)
+        await db.commit()
+        await db.refresh(row)
+    return row
+
+
+def _full_payload(row: SystemSettings) -> dict:
+    return {
+        "system_name": row.system_name,
+        "site_title": row.site_title,
+        "site_description": row.site_description,
+        "company_name": row.company_name,
+        "contact_email": row.contact_email,
+        "contact_phone": row.contact_phone,
+        "asset_code_prefix": row.asset_code_prefix,
+        "auto_backup": row.auto_backup,
+        "backup_retention_days": row.backup_retention_days,
+        "logo_url": row.logo_url,
+        "favicon_url": row.favicon_url,
+        "announcement": row.announcement or "",
+        "announcement_enabled": bool(row.announcement_enabled),
+        "version": settings.VERSION,
+    }
+
+
+def _public_payload(row: SystemSettings) -> dict:
+    """Branding only: safe to serve before authentication."""
+    return {
+        "system_name": row.system_name,
+        "site_title": row.site_title,
+        "site_description": row.site_description,
+        "company_name": row.company_name,
+        "logo_url": row.logo_url,
+        "favicon_url": row.favicon_url,
+        "announcement": row.announcement or "",
+        "announcement_enabled": bool(row.announcement_enabled),
+        "version": settings.VERSION,
+    }
+
+
+@router.get("/public")
+async def get_public_settings(db: AsyncSession = Depends(get_db)) -> dict:
+    return _public_payload(await _get_settings(db))
+
+
+@router.get("")
+async def get_settings(
+    db: AsyncSession = Depends(get_db),
+    _ctx: PermissionContext = Depends(get_permission_context),
+) -> dict:
+    return _full_payload(await _get_settings(db))
+
+
+@router.put("")
+async def update_settings(
+    payload: SettingsUpdate,
+    db: AsyncSession = Depends(get_db),
+    actor: User = Depends(get_current_active_user),
+    _ctx: PermissionContext = Depends(get_permission_context),
+) -> dict:
+    row = await _get_settings(db)
+    before = snapshot(row, _SETTINGS_FIELDS)
+
+    for key, value in payload.model_dump(exclude_unset=True).items():
+        setattr(row, key, value)
+
+    await log_action(
+        db,
+        biz_type="settings",
+        biz_id=row.id,
+        action="UPDATE",
+        actor=actor,
+        before=before,
+        after=snapshot(row, _SETTINGS_FIELDS),
+        summary="更新系统设置",
+    )
+    await db.commit()
+    await db.refresh(row)
+    return {"message": "设置已更新", "settings": _full_payload(row)}
+
+
+@router.get("/themes")
+async def get_themes(
+    _ctx: PermissionContext = Depends(get_permission_context),
+) -> dict:
+    return THEMES
+
+
+@router.get("/theme")
+async def get_current_theme(
+    _ctx: PermissionContext = Depends(get_permission_context),
+) -> dict:
+    return THEMES["default"]
+
+
+@router.get("/asset-codes")
+async def get_asset_code_config(
+    db: AsyncSession = Depends(get_db),
+    _ctx: PermissionContext = Depends(get_permission_context),
+) -> dict:
+    row = await _get_settings(db)
+    prefix = row.asset_code_prefix or "ASSET"
+    return {"prefix": prefix, "example": f"{prefix}-202612-000001"}
+
+
+@router.get("/profile")
+async def get_user_profile(
+    current_user: User = Depends(get_current_active_user),
+) -> dict:
+    return {
+        "id": current_user.id,
+        "username": current_user.username,
+        "email": current_user.email,
+        "full_name": current_user.full_name,
+        "is_superuser": current_user.is_superuser,
+    }
+
+
 @router.put("/profile")
 async def update_user_profile(
     profile_data: ProfileUpdate,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_active_user)
-):
-    """更新当前用户信息"""
+    current_user: User = Depends(get_current_active_user),
+) -> dict:
     if profile_data.full_name is not None:
         current_user.full_name = profile_data.full_name
-    if profile_data.email is not None:
-        # Check if email is taken by another user
-        result = await db.execute(select(User).where(User.email == profile_data.email, User.id != current_user.id))
-        if result.scalar_one_or_none():
-            raise HTTPException(status_code=400, detail="邮箱已被使用")
+    if profile_data.email is not None and profile_data.email != current_user.email:
+        taken = await db.execute(
+            select(User.id).where(User.email == profile_data.email, User.id != current_user.id)
+        )
+        if taken.scalar_one_or_none() is not None:
+            raise HTTPException(status_code=409, detail="邮箱已被使用")
         current_user.email = profile_data.email
-    
+
+    await log_action(
+        db,
+        biz_type="users",
+        biz_id=current_user.id,
+        action="PROFILE_UPDATE",
+        actor=current_user,
+        summary=f"更新个人资料：{current_user.username}",
+    )
     await db.commit()
-    await db.refresh(current_user)
     return {"message": "个人信息已更新"}
 
 
-@router.put("/password")
+@router.put("/password", response_model=Token)
 async def change_current_password(
-    password_data: PasswordChange,
+    payload: PasswordChange,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_active_user)
-):
-    """修改当前用户密码"""
-    if not verify_password(password_data.old_password, current_user.hashed_password):
+    current_user: User = Depends(get_current_active_user),
+) -> Token:
+    if not verify_password(payload.old_password, current_user.hashed_password):
         raise HTTPException(status_code=400, detail="原密码错误")
-    
-    if len(password_data.new_password) < 6:
-        raise HTTPException(status_code=400, detail="新密码长度至少6位")
-    
-    current_user.hashed_password = get_password_hash(password_data.new_password)
+
+    try:
+        validate_password_strength(payload.new_password)
+    except PasswordPolicyError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    current_user.hashed_password = hash_password(payload.new_password)
+    current_user.password_change_required = False
+    current_user.token_version = (current_user.token_version or 0) + 1
+
+    token, _jti, _exp = create_access_token(
+        subject=current_user.id,
+        username=current_user.username,
+        token_version=current_user.token_version,
+    )
+    await log_action(
+        db,
+        biz_type="users",
+        biz_id=current_user.id,
+        action="PASSWORD_CHANGE",
+        actor=current_user,
+        summary=f"用户修改密码：{current_user.username}",
+    )
     await db.commit()
-    return {"message": "密码修改成功"}
+    return Token(access_token=token, password_change_required=False)
+
+
+async def _save_branding_upload(file: UploadFile, kind: str) -> str:
+    """Validate by magic bytes (not by the client-supplied name or MIME type)."""
+    content = await file.read(settings.UPLOAD_MAX_BYTES + 1)
+    if not content:
+        raise HTTPException(status_code=400, detail="文件为空")
+    if len(content) > settings.UPLOAD_MAX_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail=f"文件过大，最大 {settings.UPLOAD_MAX_BYTES // (1024 * 1024)} MB",
+        )
+
+    extension = None
+    for ext, signatures in _MAGIC_BYTES.items():
+        if any(content.startswith(sig) for sig in signatures):
+            if ext == "webp" and content[8:12] != b"WEBP":
+                continue
+            extension = ext
+            break
+    if extension is None or extension not in settings.UPLOAD_ALLOWED_EXTENSIONS:
+        raise HTTPException(
+            status_code=400, detail="仅支持 PNG / JPEG / WebP / ICO 图片（不接受 SVG）"
+        )
+
+    directory = Path(settings.STATIC_DIR)
+    directory.mkdir(parents=True, exist_ok=True)
+    filename = f"{kind}_{uuid.uuid4().hex}.{extension}"
+    (directory / filename).write_bytes(content)
+    return f"/static/{filename}"
 
 
 @router.post("/upload-logo")
 async def upload_logo(
     file: UploadFile = File(...),
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_active_user)
-):
-    """上传站点LOGO"""
-    if not current_user.is_superuser:
-        raise HTTPException(status_code=403, detail="需要管理员权限")
-    
-    # Validate file type
-    allowed_types = ["image/png", "image/jpeg", "image/gif", "image/svg+xml", "image/webp"]
-    if file.content_type not in allowed_types:
-        raise HTTPException(status_code=400, detail="仅支持 PNG/JPEG/GIF/SVG/WebP 格式")
-    
-    # Ensure static directory exists
-    os.makedirs(STATIC_DIR, exist_ok=True)
-    
-    # Generate unique filename
-    ext = file.filename.split(".")[-1] if "." in file.filename else "png"
-    filename = f"logo_{uuid.uuid4().hex}.{ext}"
-    filepath = os.path.join(STATIC_DIR, filename)
-    
-    # Save file
-    with open(filepath, "wb") as f:
-        shutil.copyfileobj(file.file, f)
-    
-    # Update settings in DB
-    settings = await get_or_create_settings(db)
-    settings.logo_url = f"/static/{filename}"
+    actor: User = Depends(get_current_active_user),
+    _ctx: PermissionContext = Depends(get_permission_context),
+) -> dict:
+    url = await _save_branding_upload(file, "logo")
+    row = await _get_settings(db)
+    row.logo_url = url
+    await log_action(
+        db,
+        biz_type="settings",
+        biz_id=row.id,
+        action="UPLOAD_LOGO",
+        actor=actor,
+        after={"logo_url": url},
+        summary="上传站点 Logo",
+    )
     await db.commit()
-    
-    return {"url": settings.logo_url}
+    return {"url": url}
 
 
 @router.post("/upload-favicon")
 async def upload_favicon(
     file: UploadFile = File(...),
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_active_user)
-):
-    """上传站点图标"""
-    if not current_user.is_superuser:
-        raise HTTPException(status_code=403, detail="需要管理员权限")
-    
-    # Validate file type
-    allowed_types = ["image/png", "image/x-icon", "image/vnd.microsoft.icon", "image/svg+xml"]
-    if file.content_type not in allowed_types:
-        raise HTTPException(status_code=400, detail="仅支持 PNG/ICO/SVG 格式")
-    
-    # Ensure static directory exists
-    os.makedirs(STATIC_DIR, exist_ok=True)
-    
-    # Generate unique filename
-    ext = file.filename.split(".")[-1] if "." in file.filename else "ico"
-    filename = f"favicon_{uuid.uuid4().hex}.{ext}"
-    filepath = os.path.join(STATIC_DIR, filename)
-    
-    # Save file
-    with open(filepath, "wb") as f:
-        shutil.copyfileobj(file.file, f)
-    
-    # Update settings in DB
-    settings = await get_or_create_settings(db)
-    settings.favicon_url = f"/static/{filename}"
+    actor: User = Depends(get_current_active_user),
+    _ctx: PermissionContext = Depends(get_permission_context),
+) -> dict:
+    url = await _save_branding_upload(file, "favicon")
+    row = await _get_settings(db)
+    row.favicon_url = url
+    await log_action(
+        db,
+        biz_type="settings",
+        biz_id=row.id,
+        action="UPLOAD_FAVICON",
+        actor=actor,
+        after={"favicon_url": url},
+        summary="上传站点图标",
+    )
     await db.commit()
-    
-    return {"url": settings.favicon_url}
+    return {"url": url}
 
 
 @router.get("/static/{filename}")
-async def get_static_file(filename: str):
-    """获取静态文件"""
-    # 防止路径遍历攻击
-    filepath = os.path.normpath(os.path.join(STATIC_DIR, filename))
-    if not filepath.startswith(os.path.abspath(STATIC_DIR)):
+async def get_static_file(filename: str) -> FileResponse:
+    """Serve a branding asset by exact file name (no traversal, no listing)."""
+    if "/" in filename or "\\" in filename or filename.startswith("."):
+        raise HTTPException(status_code=400, detail="无效的文件名")
+
+    root = Path(settings.STATIC_DIR).resolve()
+    target = (root / filename).resolve()
+    if root != target.parent:
         raise HTTPException(status_code=400, detail="无效的文件路径")
-    if os.path.exists(filepath):
-        return FileResponse(filepath)
-    raise HTTPException(status_code=404, detail="文件不存在")
+    if not target.is_file():
+        raise HTTPException(status_code=404, detail="文件不存在")
+
+    return FileResponse(target, headers={"X-Content-Type-Options": "nosniff"})
+
+
+# Keep `os` referenced for callers that patch STATIC_DIR in tests.
+STATIC_DIR = os.environ.get("STATIC_DIR", settings.STATIC_DIR)

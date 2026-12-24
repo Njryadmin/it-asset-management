@@ -1,51 +1,93 @@
+"""Audit trail.
+
+The writer never commits: the caller's transaction owns the commit, so an audit
+entry cannot be persisted while the business change it describes is rolled back.
+The actor IP is taken from the request context set by the middleware.
+
+Every before/after payload goes through :func:`jsonable` before it reaches the
+JSONB columns. Model attributes include ``Decimal`` money, dates and enums, which
+the JSON encoder rejects; without this an audited write fails with a 500.
+"""
+from __future__ import annotations
+
+import enum
+import logging
+from datetime import date, datetime, time
+from decimal import Decimal
+from typing import Any
+from uuid import UUID
+
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+
+from app.core.logging import client_ip_ctx
 from app.models.audit_log import AuditLog
-from typing import Optional, Dict, Any
+
+logger = logging.getLogger(__name__)
+
+
+def jsonable(value: Any) -> Any:
+    """Coerce model values into JSON-serialisable primitives."""
+    if isinstance(value, enum.Enum):
+        return jsonable(value.value)
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    if isinstance(value, Decimal):
+        return float(value)
+    if isinstance(value, (datetime, date, time)):
+        return value.isoformat()
+    if isinstance(value, UUID):
+        return str(value)
+    if isinstance(value, dict):
+        return {str(key): jsonable(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return [jsonable(item) for item in value]
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="replace")
+    return str(value)
+
+
+def _actor_fields(actor: Any) -> tuple[int | None, str | None]:
+    if actor is None:
+        return None, None
+    if isinstance(actor, dict):
+        return actor.get("id"), actor.get("full_name") or actor.get("username")
+    return getattr(actor, "id", None), getattr(actor, "full_name", None) or getattr(
+        actor, "username", None
+    )
 
 
 async def log_action(
     db: AsyncSession,
+    *,
     biz_type: str,
-    biz_id: Optional[int],
+    biz_id: int | None,
     action: str,
-    actor,
-    before: Optional[Dict[str, Any]] = None,
-    after: Optional[Dict[str, Any]] = None,
-    asset_code: Optional[str] = None,
-    summary: Optional[str] = None,
-    actor_ip: Optional[str] = None,
-):
-    """
-    Write an audit log entry.
-    
-    Args:
-        db: Database session
-        biz_type: Business type (assets/purchase_requests/categories/etc.)
-        biz_id: Business record ID
-        action: Action type (CREATE/UPDATE/DELETE/APPROVE/REJECT)
-        actor: User object (or dict with id/name)
-        before: State before the change
-        after: State after the change
-        asset_code: Asset code if applicable
-        summary: Human-readable change summary
-        actor_ip: Actor's IP address
-    """
-    actor_id = actor.id if hasattr(actor, 'id') else (actor.get('id') if isinstance(actor, dict) else None)
-    actor_name = actor.full_name if hasattr(actor, 'full_name') else (actor.get('full_name') if isinstance(actor, dict) else None)
-
-    audit_log = AuditLog(
+    actor: Any,
+    before: dict[str, Any] | None = None,
+    after: dict[str, Any] | None = None,
+    asset_code: str | None = None,
+    summary: str | None = None,
+    actor_ip: str | None = None,
+) -> AuditLog:
+    """Append an audit entry to the current transaction (no commit)."""
+    actor_id, actor_name = _actor_fields(actor)
+    entry = AuditLog(
         biz_type=biz_type,
         biz_id=biz_id,
         action=action,
         asset_code=asset_code,
         actor_id=actor_id,
         actor_name=actor_name,
-        actor_ip=actor_ip,
-        before_state=before,
-        after_state=after,
+        actor_ip=actor_ip or client_ip_ctx.get(),
+        before_state=jsonable(before) if before is not None else None,
+        after_state=jsonable(after) if after is not None else None,
         change_summary=summary,
     )
-    db.add(audit_log)
-    await db.commit()
-    return audit_log
+    db.add(entry)
+    await db.flush()
+    return entry
+
+
+def snapshot(obj: Any, fields: list[str]) -> dict[str, Any]:
+    """Build a JSON-safe snapshot of a model instance for before/after diffs."""
+    return {field: jsonable(getattr(obj, field, None)) for field in fields}

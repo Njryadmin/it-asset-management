@@ -1,124 +1,242 @@
-from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File
-from fastapi.responses import StreamingResponse
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, func
-from sqlalchemy.orm import selectinload, joinedload
-from typing import Optional
+"""Asset CRUD, import/export and batch operations."""
+from __future__ import annotations
+
 import csv
 import io
-from datetime import datetime, date
+import logging
+from datetime import date, datetime, timezone
+from decimal import Decimal, InvalidOperation
+from typing import AsyncIterator
 
-from app.core.database import get_db
-from app.models import Asset, AssetStatus, Category, Supplier, Department, User
-from app.schemas.schemas import AssetCreate, AssetUpdate, AssetResponse, AssetListResponse
-from app.api.v1.endpoints.auth import get_current_active_user
-from app.core.permissions import require_admin
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
+from fastapi.responses import StreamingResponse
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import joinedload
 
+from app.core.auth import get_current_active_user, get_permission_context
+from app.core.config import settings
+from app.core.database import AsyncSessionLocal, get_db
+from app.core.rbac import (
+    PermissionContext,
+    asset_scope_condition,
+    department_scope_ids,
+    ensure_asset_visible,
+)
+from app.models.models import (
+    Asset,
+    AssetStatus,
+    AssetTransferLog,
+    Category,
+    Department,
+    Supplier,
+    User,
+)
+from app.schemas.schemas import (
+    AssetBatchRequest,
+    AssetBatchTransferRequest,
+    AssetCreate,
+    AssetListResponse,
+    AssetResponse,
+    AssetUpdate,
+)
+from app.services.audit_service import log_action, snapshot
+
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/assets", tags=["资产管理"])
 
+_ASSET_FIELDS = [
+    "name", "asset_code", "serial_number", "category_id", "supplier_id",
+    "department_id", "assigned_to", "status", "purchase_date", "purchase_price",
+    "warranty_expire_date", "region", "brand", "model", "location",
+    "importance_level", "depreciation_years", "depreciation_method", "salvage_rate",
+]
 
-@router.get("")
-async def list_assets(
-    keyword: Optional[str] = Query(None, description="搜索关键词"),
-    category_id: Optional[int] = Query(None, description="分类ID"),
-    status: Optional[str] = Query(None, description="资产状态"),
-    department_id: Optional[int] = Query(None, description="部门ID"),
-    region: Optional[str] = Query(None, description="地区"),
-    page: int = Query(1, ge=1),
-    page_size: int = Query(20, ge=1, le=100),
-    db: AsyncSession = Depends(get_db),
-    current_user=Depends(get_current_active_user)
-):
-    query = select(Asset)
-    
+_CSV_HEADER = [
+    "资产编号", "名称", "序列号", "分类名称", "供应商名称", "部门名称",
+    "使用人", "状态", "购入日期", "购入价格", "保修期至",
+    "描述", "规格参数", "地区", "品牌", "型号", "存放地点",
+    "重要程度", "折旧年限", "折旧方法", "残值率",
+]
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _filters(
+    keyword: str | None,
+    category_id: int | None,
+    status: str | None,
+    department_id: int | None,
+    region: str | None,
+) -> list:
+    clauses = []
     if keyword:
-        query = query.where(
-            Asset.name.ilike(f"%{keyword}%") |
-            Asset.asset_code.ilike(f"%{keyword}%") |
-            Asset.serial_number.ilike(f"%{keyword}%")
+        like = f"%{keyword.strip()}%"
+        clauses.append(
+            Asset.name.ilike(like)
+            | Asset.asset_code.ilike(like)
+            | Asset.serial_number.ilike(like)
         )
     if category_id is not None:
-        query = query.where(Asset.category_id == category_id)
+        clauses.append(Asset.category_id == category_id)
     if status:
-        query = query.where(Asset.status == status)
+        try:
+            clauses.append(Asset.status == AssetStatus(status))
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=f"无效的资产状态：{status}") from exc
     if department_id is not None:
-        query = query.where(Asset.department_id == department_id)
+        clauses.append(Asset.department_id == department_id)
     if region:
-        query = query.where(Asset.region.ilike(f"%{region}%"))
-    
-    # Count total
-    count_query = select(func.count()).select_from(query.subquery())
-    total_result = await db.execute(count_query)
-    total = total_result.scalar()
-    
-    # Pagination
-    query = query.offset((page - 1) * page_size).limit(page_size)
-    result = await db.execute(query)
-    items = result.scalars().all()
-    
-    return {"total": total, "items": items}
+        clauses.append(Asset.region.ilike(f"%{region.strip()}%"))
+    return clauses
+
+
+async def _get_asset_or_404(db: AsyncSession, asset_id: int) -> Asset:
+    result = await db.execute(select(Asset).where(Asset.id == asset_id))
+    asset = result.scalar_one_or_none()
+    if asset is None:
+        raise HTTPException(status_code=404, detail="资产不存在")
+    return asset
+
+
+async def _validate_references(
+    db: AsyncSession,
+    *,
+    category_id: int | None = None,
+    supplier_id: int | None = None,
+    department_id: int | None = None,
+    assigned_to: int | None = None,
+) -> None:
+    if category_id is not None and await db.get(Category, category_id) is None:
+        raise HTTPException(status_code=404, detail="分类不存在")
+    if supplier_id is not None and await db.get(Supplier, supplier_id) is None:
+        raise HTTPException(status_code=404, detail="供应商不存在")
+    if department_id is not None and await db.get(Department, department_id) is None:
+        raise HTTPException(status_code=404, detail="部门不存在")
+    if assigned_to is not None:
+        user = await db.get(User, assigned_to)
+        if user is None or user.deleted_at is not None:
+            raise HTTPException(status_code=404, detail="使用人不存在")
+
+
+async def _assert_unique(
+    db: AsyncSession,
+    *,
+    asset_code: str | None = None,
+    serial_number: str | None = None,
+    exclude_id: int | None = None,
+) -> None:
+    if asset_code:
+        stmt = select(Asset.id).where(Asset.asset_code == asset_code)
+        if exclude_id is not None:
+            stmt = stmt.where(Asset.id != exclude_id)
+        if (await db.execute(stmt)).scalar_one_or_none() is not None:
+            raise HTTPException(status_code=409, detail="资产编号已存在")
+    if serial_number:
+        stmt = select(Asset.id).where(Asset.serial_number == serial_number)
+        if exclude_id is not None:
+            stmt = stmt.where(Asset.id != exclude_id)
+        if (await db.execute(stmt)).scalar_one_or_none() is not None:
+            raise HTTPException(status_code=409, detail="序列号已存在")
+
+
+async def _assert_department_allowed(
+    db: AsyncSession, ctx: PermissionContext, department_id: int | None
+) -> None:
+    if ctx.unrestricted or department_id is None:
+        return
+    allowed = await department_scope_ids(db, ctx.department_ids)
+    if department_id not in allowed:
+        raise HTTPException(status_code=403, detail="无权在该部门下创建或修改资产")
+
+
+@router.get("", response_model=AssetListResponse)
+async def list_assets(
+    keyword: str | None = Query(default=None, max_length=100),
+    category_id: int | None = Query(default=None),
+    status: str | None = Query(default=None),
+    department_id: int | None = Query(default=None),
+    region: str | None = Query(default=None, max_length=100),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
+    db: AsyncSession = Depends(get_db),
+    ctx: PermissionContext = Depends(get_permission_context),
+) -> AssetListResponse:
+    clauses = _filters(keyword, category_id, status, department_id, region)
+    scope = await asset_scope_condition(db, ctx)
+    if scope is not None:
+        clauses.append(scope)
+
+    total = int(
+        (
+            await db.execute(
+                select(func.count()).select_from(Asset).where(*clauses)
+            )
+        ).scalar_one()
+    )
+    rows = (
+        await db.execute(
+            select(Asset)
+            .where(*clauses)
+            .order_by(Asset.id.desc())
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+        )
+    ).scalars().all()
+    return AssetListResponse(total=total, items=[AssetResponse.model_validate(a) for a in rows])
 
 
 @router.get("/stats")
 async def get_asset_stats(
     db: AsyncSession = Depends(get_db),
-    current_user=Depends(get_current_active_user)
-):
-    """获取资产统计"""
-    # Total count
-    total_result = await db.execute(select(func.count()).select_from(Asset))
-    total = total_result.scalar()
-    
-    # Count by status
-    status_result = await db.execute(
-        select(Asset.status, func.count(Asset.id))
-        .group_by(Asset.status)
+    ctx: PermissionContext = Depends(get_permission_context),
+) -> dict:
+    clauses = [Asset.deleted_at.is_(None)]
+    scope = await asset_scope_condition(db, ctx)
+    if scope is not None:
+        clauses.append(scope)
+
+    total = int(
+        (await db.execute(select(func.count()).select_from(Asset).where(*clauses))).scalar_one()
     )
-    by_status = {row[0].value: row[1] for row in status_result.all()}
-    
-    # Count by category
-    category_result = await db.execute(
-        select(Asset.category_id, func.count(Asset.id))
-        .group_by(Asset.category_id)
-    )
-    by_category = {str(row[0]): row[1] for row in category_result.all()}
-    
-    return {
-        "total": total,
-        "by_status": by_status,
-        "by_category": by_category
+    by_status = {
+        row[0].value: row[1]
+        for row in (
+            await db.execute(
+                select(Asset.status, func.count(Asset.id)).where(*clauses).group_by(Asset.status)
+            )
+        ).all()
     }
+    by_category = {
+        str(row[0]): row[1]
+        for row in (
+            await db.execute(
+                select(Asset.category_id, func.count(Asset.id))
+                .where(*clauses)
+                .group_by(Asset.category_id)
+            )
+        ).all()
+    }
+    return {"total": total, "by_status": by_status, "by_category": by_category}
 
-
-# IMPORTANT: /export and /import must be defined BEFORE /{asset_id}
-# otherwise FastAPI will match them as {asset_id}
 
 @router.get("/template")
-async def download_asset_template(
-    current_user=Depends(get_current_active_user)
-):
-    """下载资产导入模板"""
-    output = io.StringIO()
-    writer = csv.writer(output)
-    # 模板使用名称，导入时自动查找对应ID
+async def download_asset_template() -> StreamingResponse:
+    buffer = io.StringIO()
+    writer = csv.writer(buffer)
+    writer.writerow(_CSV_HEADER)
     writer.writerow([
-        '资产编号', '名称', '序列号', '分类名称', '供应商名称', '部门名称',
-        '使用人', '状态', '购入日期', '购入价格', '保修期至',
-        '描述', '规格参数', '地区', '品牌', '型号', '存放地点',
-        '重要程度', '折旧年限', '折旧方法', '残值率'
+        "ASSET-2026-000001", "示例资产", "SN123456", "计算机设备", "联想官方旗舰店", "技术部",
+        "", "idle", "2026-01-01", "5000.00", "2027-01-01",
+        "示例描述", "", "上海", "联想", "ThinkPad X1", "IT机房",
+        "normal", "5", "straight-line", "5",
     ])
-    writer.writerow([
-        'ASSET-2026-000001', '示例资产', 'SN123456', '计算机设备', '联想官方旗舰店', '技术部',
-        '', 'idle', '2026-01-01', '5000.00', '2027-01-01',
-        '示例描述', '', '上海', '联想', 'ThinkPad X1', 'IT机房',
-        'normal', '5', 'straight-line', '5'
-    ])
-    output.seek(0)
-    bom = '\ufeff'
     return StreamingResponse(
-        iter([bom + output.getvalue()]),
-        media_type="text/csv; charset=utf-8-sig",
-        headers={"Content-Disposition": "attachment; filename=asset_template.csv"}
+        iter(["\ufeff" + buffer.getvalue()]),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="asset_template.csv"'},
     )
 
 
@@ -126,211 +244,244 @@ async def download_asset_template(
 async def import_assets(
     file: UploadFile = File(...),
     db: AsyncSession = Depends(get_db),
-    current_user=Depends(require_admin)
-):
-    """批量导入资产(CSV格式)"""
-    if not file.filename.endswith('.csv'):
-        raise HTTPException(status_code=400, detail="仅支持CSV文件")
-    
-    content = await file.read()
-    decoded_content = content.decode('utf-8-sig')  # UTF-8 with BOM support
-    
-    reader = csv.DictReader(io.StringIO(decoded_content))
-    
+    actor: User = Depends(get_current_active_user),
+    ctx: PermissionContext = Depends(get_permission_context),
+) -> dict:
+    if not (file.filename or "").lower().endswith(".csv"):
+        raise HTTPException(status_code=400, detail="仅支持 CSV 文件")
+
+    content = await file.read(settings.UPLOAD_MAX_BYTES + 1)
+    if len(content) > settings.UPLOAD_MAX_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail=f"文件过大，最大 {settings.UPLOAD_MAX_BYTES // (1024 * 1024)} MB",
+        )
+    try:
+        text = content.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise HTTPException(status_code=400, detail="文件不是有效的 UTF-8 编码") from exc
+
+    categories = {
+        c.name: c.id for c in (await db.execute(select(Category))).scalars().all()
+    }
+    suppliers = {s.name: s.id for s in (await db.execute(select(Supplier))).scalars().all()}
+    departments = {d.name: d.id for d in (await db.execute(select(Department))).scalars().all()}
+    users_by_name: dict[str, int] = {}
+    for user in (await db.execute(select(User).where(User.deleted_at.is_(None)))).scalars().all():
+        users_by_name[user.username] = user.id
+        if user.full_name:
+            users_by_name.setdefault(user.full_name, user.id)
+
+    allowed_departments: set[int] | None = None
+    if not ctx.unrestricted:
+        allowed_departments = set(await department_scope_ids(db, ctx.department_ids))
+
+    existing_codes = {
+        code for (code,) in (await db.execute(select(Asset.asset_code))).all()
+    }
+
     imported = 0
-    errors = []
     skipped = 0
-    
-    # 预先加载所有名称映射（避免 N+1）
-    category_map = {c.name: c.id for c in (await db.execute(select(Category))).scalars().all()}
-    supplier_map = {s.name: s.id for s in (await db.execute(select(Supplier))).scalars().all()}
-    department_map = {d.name: d.id for d in (await db.execute(select(Department))).scalars().all()}
-    user_name_map = {}
-    for u in (await db.execute(select(User.username, User.full_name))).scalars().all():
-        user_name_map[u.username] = u.id
-        if u.full_name:
-            user_name_map[u.full_name] = u.id
+    errors: list[str] = []
+    pending: list[Asset] = []
 
-    # 预先查询已存在的 asset_code，避免逐行查询
-    existing_codes = {code for code, in await db.execute(select(Asset.asset_code)).all()}
+    for row_num, row in enumerate(csv.DictReader(io.StringIO(text)), start=2):
+        code = (row.get("资产编号") or "").strip()
+        name = (row.get("名称") or "").strip()
+        if not code or not name:
+            errors.append(f"第{row_num}行：缺少资产编号或名称")
+            skipped += 1
+            continue
+        if code in existing_codes:
+            errors.append(f"第{row_num}行：资产编号 {code} 已存在")
+            skipped += 1
+            continue
 
-    pending_assets = []  # 先收集，最后统一事务提交
+        category_name = (row.get("分类名称") or "").strip()
+        category_id = categories.get(category_name) if category_name else None
+        if category_name and category_id is None:
+            errors.append(f"第{row_num}行：分类「{category_name}」不存在")
+            skipped += 1
+            continue
+        if category_id is None:
+            errors.append(f"第{row_num}行：分类为必填项")
+            skipped += 1
+            continue
 
-    for row_num, row in enumerate(reader, start=2):
+        department_id = departments.get((row.get("部门名称") or "").strip())
+        if allowed_departments is not None and department_id not in allowed_departments:
+            errors.append(f"第{row_num}行：无权导入到该部门")
+            skipped += 1
+            continue
+
         try:
-            # Check required fields
-            if not row.get('资产编号') or not row.get('名称'):
-                errors.append(f"第{row_num}行: 缺少必填字段(资产编号/名称)")
-                skipped += 1
-                continue
+            status = AssetStatus((row.get("状态") or "idle").strip() or "idle")
+        except ValueError:
+            errors.append(f"第{row_num}行：状态「{row.get('状态')}」无效")
+            skipped += 1
+            continue
 
-            # Check if asset_code exists (using preloaded set)
-            if row['资产编号'] in existing_codes:
-                errors.append(f"第{row_num}行: 资产编号 {row['资产编号']} 已存在，跳过")
-                skipped += 1
-                continue
-
-            # Parse category name -> id
-            category_id = category_map.get(row.get('分类名称')) if row.get('分类名称') else None
-            if row.get('分类名称') and not category_id:
-                errors.append(f"第{row_num}行: 分类 '{row['分类名称']}' 不存在")
-                skipped += 1
-                continue
-
-            # Parse supplier name -> id
-            supplier_id = supplier_map.get(row.get('供应商名称')) if row.get('供应商名称') else None
-
-            # Parse department name -> id
-            department_id = department_map.get(row.get('部门名称')) if row.get('部门名称') else None
-
-            # Parse date fields
-            purchase_date = None
-            if row.get('购入日期'):
-                try:
-                    purchase_date = date.strptime(row['购入日期'], '%Y-%m-%d')
-                except ValueError:
-                    pass
-
-            warranty_expire_date = None
-            if row.get('保修期至'):
-                try:
-                    warranty_expire_date = datetime.strptime(row['保修期至'], '%Y-%m-%d')
-                except ValueError:
-                    pass
-
-            status_str = row.get('状态', 'idle')
+        def _money(field: str) -> Decimal | None:
+            raw = (row.get(field) or "").strip()
+            if not raw:
+                return None
             try:
-                status = AssetStatus(status_str)
-            except ValueError:
-                status = AssetStatus.idle
+                value = Decimal(raw)
+            except InvalidOperation as exc:
+                raise ValueError(f"{field} 不是有效金额") from exc
+            if value < 0:
+                raise ValueError(f"{field} 不能为负数")
+            return value
 
-            asset = Asset(
-                name=row['名称'],
-                asset_code=row['资产编号'],
-                serial_number=row.get('序列号') or None,
+        def _date(field: str) -> date | None:
+            raw = (row.get(field) or "").strip()
+            if not raw:
+                return None
+            try:
+                return date.fromisoformat(raw)
+            except ValueError as exc:
+                raise ValueError(f"{field} 不是有效日期（应为 YYYY-MM-DD）") from exc
+
+        try:
+            purchase_price = _money("购入价格")
+            salvage_rate = _money("残值率")
+            purchase_date = _date("购入日期")
+            warranty_expire_date = _date("保修期至")
+            years_raw = (row.get("折旧年限") or "").strip()
+            depreciation_years = int(years_raw) if years_raw else None
+        except ValueError as exc:
+            errors.append(f"第{row_num}行：{exc}")
+            skipped += 1
+            continue
+
+        pending.append(
+            Asset(
+                name=name,
+                asset_code=code,
+                serial_number=(row.get("序列号") or "").strip() or None,
                 category_id=category_id,
-                supplier_id=supplier_id,
+                supplier_id=suppliers.get((row.get("供应商名称") or "").strip()),
                 department_id=department_id,
-                # assigned_to: 外键ID，从 user_name_map 取值
-                assigned_to=(assigned_to_name := row.get('使用人')) and user_name_map.get(assigned_to_name),
+                assigned_to=users_by_name.get((row.get("使用人") or "").strip()),
                 status=status,
                 purchase_date=purchase_date,
-                purchase_price=float(row['购入价格']) if row.get('购入价格') else None,
+                purchase_price=purchase_price,
                 warranty_expire_date=warranty_expire_date,
-                description=row.get('描述') or None,
-                specs=row.get('规格参数') or None,
-                region=row.get('地区') or None,
-                brand=row.get('品牌') or None,
-                model=row.get('型号') or None,
-                location=row.get('存放地点') or None,
-                importance_level=row.get('重要程度') or None,
-                depreciation_years=int(row['折旧年限']) if row.get('折旧年限') else None,
-                depreciation_method=row.get('折旧方法') or None,
-                salvage_rate=float(row['残值率']) if row.get('残值率') else None,
+                description=(row.get("描述") or "").strip() or None,
+                specs=(row.get("规格参数") or "").strip() or None,
+                region=(row.get("地区") or "").strip() or None,
+                brand=(row.get("品牌") or "").strip() or None,
+                model=(row.get("型号") or "").strip() or None,
+                location=(row.get("存放地点") or "").strip() or None,
+                importance_level=(row.get("重要程度") or "").strip() or None,
+                depreciation_years=depreciation_years,
+                depreciation_method=(row.get("折旧方法") or "").strip() or None,
+                salvage_rate=salvage_rate,
             )
-            pending_assets.append(asset)
-            existing_codes.add(row['资产编号'])  # 防止同一 CSV 内重复编号
-            imported += 1
+        )
+        existing_codes.add(code)
+        imported += 1
 
-        except Exception as e:
-            errors.append(f"第{row_num}行: {str(e)}")
-            skipped += 1
+    if pending:
+        db.add_all(pending)
+        await db.flush()
+        await log_action(
+            db,
+            biz_type="assets",
+            biz_id=None,
+            action="IMPORT",
+            actor=actor,
+            after={"imported": imported, "skipped": skipped},
+            summary=f"批量导入资产：成功 {imported} 条，跳过 {skipped} 条",
+        )
+        await db.commit()
 
-    # 统一事务提交，失败则全部回滚
-    if pending_assets:
-        try:
-            db.add_all(pending_assets)
-            await db.commit()
-        except Exception:
-            await db.rollback()
-            errors.append(f"批量插入失败，已回滚所有更改，请检查数据后重试")
-            imported = 0
-    
-    return {
-        "message": f"导入完成",
-        "imported": imported,
-        "skipped": skipped,
-        "errors": errors[:20]  # Limit error messages
-    }
+    return {"message": "导入完成", "imported": imported, "skipped": skipped, "errors": errors[:50]}
 
 
 @router.get("/export")
 async def export_assets(
-    keyword: Optional[str] = Query(None, description="搜索关键词"),
-    category_id: Optional[int] = Query(None, description="分类ID"),
-    status: Optional[str] = Query(None, description="资产状态"),
-    department_id: Optional[int] = Query(None, description="部门ID"),
-    region: Optional[str] = Query(None, description="地区"),
+    keyword: str | None = Query(default=None, max_length=100),
+    category_id: int | None = Query(default=None),
+    status: str | None = Query(default=None),
+    department_id: int | None = Query(default=None),
+    region: str | None = Query(default=None, max_length=100),
     db: AsyncSession = Depends(get_db),
-    current_user=Depends(get_current_active_user)
-):
-    """导出资产为CSV（支持筛选）"""
-    query = select(Asset)
-    
-    if keyword:
-        query = query.where(
-            Asset.name.ilike(f"%{keyword}%") |
-            Asset.asset_code.ilike(f"%{keyword}%") |
-            Asset.serial_number.ilike(f"%{keyword}%")
-        )
-    if category_id is not None:
-        query = query.where(Asset.category_id == category_id)
-    if status:
-        query = query.where(Asset.status == status)
-    if department_id is not None:
-        query = query.where(Asset.department_id == department_id)
-    if region:
-        query = query.where(Asset.region.ilike(f"%{region}%"))
-    
-    result = await db.execute(query)
-    assets = result.scalars().all()
-    
-    output = io.StringIO()
-    writer = csv.writer(output)
-    
-    # Header - 使用名称而非ID
-    writer.writerow([
-        '资产编号', '名称', '序列号', '分类名称', '供应商名称', '部门名称',
-        '使用人', '状态', '购入日期', '购入价格', '保修期至',
-        '描述', '规格参数', '地区', '品牌', '型号', '存放地点',
-        '重要程度', '折旧年限', '折旧方法', '残值率'
-    ])
-    
-    # 预先加载关联数据
-    category_map = {c.id: c.name for c in (await db.execute(select(Category))).scalars().all()}
-    supplier_map = {s.id: s.name for s in (await db.execute(select(Supplier))).scalars().all()}
-    department_map = {d.id: d.name for d in (await db.execute(select(Department))).scalars().all()}
-    # 加载用户名称
-    user_result = await db.execute(select(User.id, User.username, User.full_name))
-    user_map = {u.id: (u.full_name or u.username) for u in user_result.scalars().all()}
-    
-    # Data
-    for asset in assets:
-        assigned_user = user_map.get(asset.assigned_to, '') if asset.assigned_to else ''
-        writer.writerow([
-            asset.asset_code, asset.name, asset.serial_number,
-            category_map.get(asset.category_id, ''),
-            supplier_map.get(asset.supplier_id, ''),
-            department_map.get(asset.department_id, ''),
-            assigned_user, asset.status,
-            asset.purchase_date.strftime('%Y-%m-%d') if asset.purchase_date else '',
-            asset.purchase_price,
-            asset.warranty_expire_date.strftime('%Y-%m-%d') if asset.warranty_expire_date else '',
-            asset.description, asset.specs, asset.region or '',
-            asset.brand or '', asset.model or '', asset.location or '',
-            asset.importance_level or '',
-            asset.depreciation_years if asset.depreciation_years else '',
-            asset.depreciation_method or '',
-            asset.salvage_rate if asset.salvage_rate else ''
-        ])
-    
-    output.seek(0)
-    # Add UTF-8 BOM for Excel compatibility
-    bom = '\ufeff'
+    ctx: PermissionContext = Depends(get_permission_context),
+) -> StreamingResponse:
+    clauses = _filters(keyword, category_id, status, department_id, region)
+    scope = await asset_scope_condition(db, ctx)
+    if scope is not None:
+        clauses.append(scope)
+
+    categories = {c.id: c.name for c in (await db.execute(select(Category))).scalars().all()}
+    suppliers = {s.id: s.name for s in (await db.execute(select(Supplier))).scalars().all()}
+    departments = {d.id: d.name for d in (await db.execute(select(Department))).scalars().all()}
+    user_names = {
+        u.id: (u.full_name or u.username)
+        for u in (await db.execute(select(User))).scalars().all()
+    }
+
+    async def rows() -> AsyncIterator[str]:
+        """Stream the CSV in keyset-ordered chunks.
+
+        The generator owns its own session: the request session may already be
+        closed by the time the response body starts streaming.
+        """
+        buffer = io.StringIO()
+        writer = csv.writer(buffer)
+        writer.writerow(_CSV_HEADER)
+        yield "\ufeff" + buffer.getvalue()
+        buffer.seek(0)
+        buffer.truncate(0)
+
+        async with AsyncSessionLocal() as session:
+            last_id = 0
+            while True:
+                chunk = (
+                    await session.execute(
+                        select(Asset)
+                        .where(*clauses, Asset.id > last_id)
+                        .order_by(Asset.id)
+                        .limit(500)
+                    )
+                ).scalars().all()
+                if not chunk:
+                    break
+                for asset in chunk:
+                    writer.writerow([
+                        asset.asset_code,
+                        asset.name,
+                        asset.serial_number or "",
+                        categories.get(asset.category_id, ""),
+                        suppliers.get(asset.supplier_id, ""),
+                        departments.get(asset.department_id, ""),
+                        user_names.get(asset.assigned_to, "") if asset.assigned_to else "",
+                        asset.status.value,
+                        asset.purchase_date.isoformat() if asset.purchase_date else "",
+                        f"{asset.purchase_price:.2f}" if asset.purchase_price is not None else "",
+                        asset.warranty_expire_date.isoformat() if asset.warranty_expire_date else "",
+                        asset.description or "",
+                        asset.specs or "",
+                        asset.region or "",
+                        asset.brand or "",
+                        asset.model or "",
+                        asset.location or "",
+                        asset.importance_level or "",
+                        asset.depreciation_years or "",
+                        asset.depreciation_method or "",
+                        f"{asset.salvage_rate:.2f}" if asset.salvage_rate is not None else "",
+                    ])
+                last_id = chunk[-1].id
+                yield buffer.getvalue()
+                buffer.seek(0)
+                buffer.truncate(0)
+
+    filename = f"assets_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}.csv"
     return StreamingResponse(
-        iter([bom + output.getvalue()]),
-        media_type="text/csv; charset=utf-8-sig",
-        headers={"Content-Disposition": f"attachment; filename=assets_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv"}
+        rows(),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
 
 
@@ -338,183 +489,232 @@ async def export_assets(
 async def get_asset(
     asset_id: int,
     db: AsyncSession = Depends(get_db),
-    current_user=Depends(get_current_active_user)
-):
+    ctx: PermissionContext = Depends(get_permission_context),
+) -> dict:
     result = await db.execute(
-        select(Asset)
-        .options(joinedload(Asset.assigned_to_user))
-        .where(Asset.id == asset_id)
+        select(Asset).options(joinedload(Asset.assigned_to_user)).where(Asset.id == asset_id)
     )
     asset = result.unique().scalar_one_or_none()
-    if not asset:
+    if asset is None:
         raise HTTPException(status_code=404, detail="资产不存在")
+    await ensure_asset_visible(db, ctx, asset)
 
-    # Build response dict and attach assigned_user_name
-    resp = AssetResponse.model_validate(asset).model_dump()
-    if asset.assigned_to_user:
-        user = asset.assigned_to_user
-        resp["assigned_user_name"] = user.full_name or user.username
-    else:
-        resp["assigned_user_name"] = None
-
-    return resp
+    payload = AssetResponse.model_validate(asset).model_dump()
+    user = asset.assigned_to_user
+    payload["assigned_user_name"] = (user.full_name or user.username) if user else None
+    return payload
 
 
-@router.post("")
+@router.post("", response_model=AssetResponse, status_code=201)
 async def create_asset(
     asset_in: AssetCreate,
     db: AsyncSession = Depends(get_db),
-    current_user=Depends(require_admin)
-):
-    # Check if asset_code exists
-    result = await db.execute(select(Asset).where(Asset.asset_code == asset_in.asset_code))
-    if result.scalar_one_or_none():
-        raise HTTPException(status_code=400, detail="资产编号已存在")
-    
-    if asset_in.serial_number:
-        result = await db.execute(select(Asset).where(Asset.serial_number == asset_in.serial_number))
-        if result.scalar_one_or_none():
-            raise HTTPException(status_code=400, detail="序列号已存在")
-    
+    actor: User = Depends(get_current_active_user),
+    ctx: PermissionContext = Depends(get_permission_context),
+) -> AssetResponse:
+    await _validate_references(
+        db,
+        category_id=asset_in.category_id,
+        supplier_id=asset_in.supplier_id,
+        department_id=asset_in.department_id,
+        assigned_to=asset_in.assigned_to,
+    )
+    await _assert_department_allowed(db, ctx, asset_in.department_id)
+    await _assert_unique(db, asset_code=asset_in.asset_code, serial_number=asset_in.serial_number)
+
     asset = Asset(**asset_in.model_dump())
     db.add(asset)
+    await db.flush()
+    await log_action(
+        db,
+        biz_type="assets",
+        biz_id=asset.id,
+        action="CREATE",
+        actor=actor,
+        after=snapshot(asset, _ASSET_FIELDS),
+        asset_code=asset.asset_code,
+        summary=f"创建资产：{asset.name}",
+    )
     await db.commit()
     await db.refresh(asset)
-    return asset
+    return AssetResponse.model_validate(asset)
 
 
-@router.put("/{asset_id}")
+@router.put("/{asset_id}", response_model=AssetResponse)
 async def update_asset(
     asset_id: int,
     asset_in: AssetUpdate,
     db: AsyncSession = Depends(get_db),
-    current_user=Depends(require_admin)
-):
-    result = await db.execute(select(Asset).where(Asset.id == asset_id))
-    asset = result.scalar_one_or_none()
-    if not asset:
-        raise HTTPException(status_code=404, detail="资产不存在")
-    
-    if asset_in.asset_code and asset_in.asset_code != asset.asset_code:
-        check_result = await db.execute(
-            select(Asset).where(Asset.asset_code == asset_in.asset_code, Asset.id != asset_id)
-        )
-        if check_result.scalar_one_or_none():
-            raise HTTPException(status_code=400, detail="资产编号已存在")
-    
-    if asset_in.serial_number and asset_in.serial_number != asset.serial_number:
-        check_result = await db.execute(
-            select(Asset).where(Asset.serial_number == asset_in.serial_number, Asset.id != asset_id)
-        )
-        if check_result.scalar_one_or_none():
-            raise HTTPException(status_code=400, detail="序列号已存在")
-    
-    for key, value in asset_in.model_dump(exclude_unset=True).items():
+    actor: User = Depends(get_current_active_user),
+    ctx: PermissionContext = Depends(get_permission_context),
+) -> AssetResponse:
+    asset = await _get_asset_or_404(db, asset_id)
+    await ensure_asset_visible(db, ctx, asset)
+
+    changes = asset_in.model_dump(exclude_unset=True)
+    await _validate_references(
+        db,
+        category_id=changes.get("category_id"),
+        supplier_id=changes.get("supplier_id"),
+        department_id=changes.get("department_id"),
+        assigned_to=changes.get("assigned_to"),
+    )
+    if "department_id" in changes:
+        await _assert_department_allowed(db, ctx, changes["department_id"])
+    await _assert_unique(
+        db,
+        asset_code=changes.get("asset_code"),
+        serial_number=changes.get("serial_number"),
+        exclude_id=asset.id,
+    )
+
+    before = snapshot(asset, _ASSET_FIELDS)
+    for key, value in changes.items():
         setattr(asset, key, value)
-    
+
+    await log_action(
+        db,
+        biz_type="assets",
+        biz_id=asset.id,
+        action="UPDATE",
+        actor=actor,
+        before=before,
+        after=snapshot(asset, _ASSET_FIELDS),
+        asset_code=asset.asset_code,
+        summary=f"更新资产：{asset.name}",
+    )
     await db.commit()
     await db.refresh(asset)
-    return asset
+    return AssetResponse.model_validate(asset)
 
 
 @router.delete("/{asset_id}")
 async def delete_asset(
     asset_id: int,
     db: AsyncSession = Depends(get_db),
-    current_user=Depends(require_admin)
-):
-    result = await db.execute(select(Asset).where(Asset.id == asset_id))
-    asset = result.scalar_one_or_none()
-    if not asset:
+    actor: User = Depends(get_current_active_user),
+    ctx: PermissionContext = Depends(get_permission_context),
+) -> dict:
+    asset = await _get_asset_or_404(db, asset_id)
+    await ensure_asset_visible(db, ctx, asset)
+    if asset.deleted_at is not None:
         raise HTTPException(status_code=404, detail="资产不存在")
-    
-    # 软删除：设置 deleted_at 时间戳
-    asset.deleted_at = datetime.utcnow()
-    db.add(asset)
+
+    before = snapshot(asset, _ASSET_FIELDS)
+    asset.deleted_at = _now()
+    await log_action(
+        db,
+        biz_type="assets",
+        biz_id=asset.id,
+        action="DELETE",
+        actor=actor,
+        before=before,
+        after=snapshot(asset, _ASSET_FIELDS),
+        asset_code=asset.asset_code,
+        summary=f"删除资产（软删除）：{asset.name}",
+    )
     await db.commit()
     return {"message": "删除成功"}
 
 
 @router.post("/batch-delete")
 async def batch_delete_assets(
-    asset_ids: list[int],
+    payload: AssetBatchRequest,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_admin)
-):
-    """批量删除资产"""
-    if len(asset_ids) > 100:
-        raise HTTPException(status_code=400, detail="单次最多删除100条记录")
-    
-    result = await db.execute(select(Asset).where(Asset.id.in_(asset_ids)))
-    assets = result.scalars().all()
-    
-    if len(assets) != len(asset_ids):
-        found_ids = {a.id for a in assets}
-        missing = set(asset_ids) - found_ids
-        raise HTTPException(status_code=404, detail=f"部分资产不存在: {missing}")
-    
-    for asset in assets:
-        asset.deleted_at = datetime.utcnow()
-        db.add(asset)
+    actor: User = Depends(get_current_active_user),
+    ctx: PermissionContext = Depends(get_permission_context),
+) -> dict:
+    asset_ids = list(dict.fromkeys(payload.asset_ids))  # de-duplicate
+    assets = (
+        await db.execute(select(Asset).where(Asset.id.in_(asset_ids)))
+    ).scalars().all()
 
+    found = {a.id for a in assets}
+    missing = [i for i in asset_ids if i not in found]
+    if missing:
+        raise HTTPException(status_code=404, detail=f"部分资产不存在：{missing}")
+
+    for asset in assets:
+        await ensure_asset_visible(db, ctx, asset)
+        if asset.deleted_at is not None:
+            raise HTTPException(status_code=404, detail=f"资产 {asset.asset_code} 已被删除")
+
+    now = _now()
+    for asset in assets:
+        asset.deleted_at = now
+
+    await log_action(
+        db,
+        biz_type="assets",
+        biz_id=None,
+        action="BATCH_DELETE",
+        actor=actor,
+        after={"asset_ids": asset_ids},
+        summary=f"批量删除资产 {len(asset_ids)} 条",
+    )
     await db.commit()
-    return {"message": f"成功删除 {len(assets)} 条资产"}
+    return {"message": f"成功删除 {len(asset_ids)} 条资产", "deleted": len(asset_ids)}
 
 
 @router.post("/batch-transfer")
 async def batch_transfer_assets(
-    request: dict,
+    payload: AssetBatchTransferRequest,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_admin)
-):
-    """批量转移资产"""
-    asset_ids: list[int] = request.get("asset_ids", [])
-    to_department_id: int | None = request.get("to_department_id")
-    to_user_id: int | None = request.get("to_user_id")
-    reason: str | None = request.get("reason")
-    
-    if not asset_ids:
-        raise HTTPException(status_code=400, detail="请选择要转移的资产")
-    if len(asset_ids) > 100:
-        raise HTTPException(status_code=400, detail="单次最多转移100条记录")
-    if not to_department_id and not to_user_id:
+    actor: User = Depends(get_current_active_user),
+    ctx: PermissionContext = Depends(get_permission_context),
+) -> dict:
+    if payload.to_department_id is None and payload.to_user_id is None:
         raise HTTPException(status_code=400, detail="请指定目标部门或目标使用人")
-    
-    # 获取资产
-    result = await db.execute(select(Asset).where(Asset.id.in_(asset_ids)))
-    assets = result.scalars().all()
-    
-    if len(assets) != len(asset_ids):
-        raise HTTPException(status_code=404, detail="部分资产不存在")
-    
-    # 获取目标用户/部门信息
-    from_user_ids = {a.assigned_to for a in assets if a.assigned_to}
-    from_dept_ids = {a.department_id for a in assets if a.department_id}
-    
-    # 创建转移记录
-    from app.models import AssetTransferLog, User, Department
-    
-    transfer_logs = []
+
+    await _validate_references(
+        db, department_id=payload.to_department_id, assigned_to=payload.to_user_id
+    )
+    await _assert_department_allowed(db, ctx, payload.to_department_id)
+
+    asset_ids = list(dict.fromkeys(payload.asset_ids))
+    assets = (
+        await db.execute(select(Asset).where(Asset.id.in_(asset_ids)))
+    ).scalars().all()
+
+    found = {a.id for a in assets}
+    missing = [i for i in asset_ids if i not in found]
+    if missing:
+        raise HTTPException(status_code=404, detail=f"部分资产不存在：{missing}")
+
     for asset in assets:
-        log = AssetTransferLog(
-            asset_id=asset.id,
-            from_user_id=asset.assigned_to,
-            to_user_id=to_user_id,
-            from_department_id=asset.department_id,
-            to_department_id=to_department_id,
-            transfer_type="batch_transfer",
-            reason=f"[批量转移] {reason}" if reason else "[批量转移]",
-            operator_id=current_user.id
+        await ensure_asset_visible(db, ctx, asset)
+        if asset.deleted_at is not None:
+            raise HTTPException(status_code=404, detail=f"资产 {asset.asset_code} 已被删除")
+
+    for asset in assets:
+        db.add(
+            AssetTransferLog(
+                asset_id=asset.id,
+                from_user_id=asset.assigned_to,
+                to_user_id=payload.to_user_id,
+                from_department_id=asset.department_id,
+                to_department_id=payload.to_department_id,
+                transfer_type="transfer",
+                reason=payload.reason,
+                operator_id=actor.id,
+            )
         )
-        transfer_logs.append(log)
-        
-        # 更新资产
-        if to_user_id is not None:
-            asset.assigned_to = to_user_id
-        if to_department_id is not None:
-            asset.department_id = to_department_id
-    
-    db.add_all(transfer_logs)
+        asset.assigned_to = payload.to_user_id
+        if payload.to_department_id is not None:
+            asset.department_id = payload.to_department_id
+
+    await log_action(
+        db,
+        biz_type="assets",
+        biz_id=None,
+        action="BATCH_TRANSFER",
+        actor=actor,
+        after={
+            "asset_ids": asset_ids,
+            "to_user_id": payload.to_user_id,
+            "to_department_id": payload.to_department_id,
+        },
+        summary=f"批量转移资产 {len(asset_ids)} 条",
+    )
     await db.commit()
-    
-    return {"message": f"成功转移 {len(assets)} 条资产", "count": len(assets)}
+    return {"message": f"成功转移 {len(asset_ids)} 条资产", "transferred": len(asset_ids)}

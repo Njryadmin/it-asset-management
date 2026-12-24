@@ -1,11 +1,19 @@
-from sqlalchemy import Column, BigInteger, String, Text, DateTime
+from __future__ import annotations
+
+from sqlalchemy import BigInteger, Column, DateTime, Index, String, Text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.sql import func
+
 from app.core.database import Base
 
 
 class AuditLog(Base):
     __tablename__ = "audit_logs"
+    __table_args__ = (
+        Index("ix_audit_logs_created_at", "created_at"),
+        Index("ix_audit_logs_biz", "biz_type", "biz_id"),
+        Index("ix_audit_logs_actor_id", "actor_id"),
+    )
 
     id = Column(BigInteger, primary_key=True)
     biz_type = Column(String(50), nullable=False)  # assets/purchase_requests/categories...

@@ -1,9 +1,23 @@
-from sqlalchemy import Column, Integer, String, Text, DateTime, Boolean, ForeignKey, Enum, Float, Date
-from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.orm import relationship
-from sqlalchemy.sql import func
-from app.core.database import Base
+from __future__ import annotations
+
 import enum
+
+from sqlalchemy import (
+    Boolean,
+    Column,
+    Date,
+    DateTime,
+    Enum,
+    ForeignKey,
+    Integer,
+    Numeric,
+    String,
+    Text,
+)
+from sqlalchemy.orm import relationship
+from sqlalchemy.sql import func, text
+
+from app.core.database import Base
 
 
 class User(Base):
@@ -14,16 +28,27 @@ class User(Base):
     email = Column(String(100), unique=True, index=True, nullable=False)
     hashed_password = Column(String(255), nullable=False)
     full_name = Column(String(100))
-    is_active = Column(Boolean, default=True)
-    is_superuser = Column(Boolean, default=False)
-    password_change_required = Column(Boolean, default=True)  # SECURITY: Force password change on first login
+    is_active = Column(Boolean, default=True, nullable=False, server_default=text("true"))
+    is_superuser = Column(Boolean, default=False, nullable=False, server_default=text("false"))
+    password_change_required = Column(Boolean, default=True, nullable=False, server_default=text("true"))
+
+    # --- session / credential security ---
+    token_version = Column(Integer, nullable=False, default=0, server_default=text("0"))  # bump invalidates live tokens
+    last_login_at = Column(DateTime(timezone=True), nullable=True)
+    failed_login_attempts = Column(Integer, nullable=False, default=0, server_default=text("0"))
+    locked_until = Column(DateTime(timezone=True), nullable=True)
+    deleted_at = Column(DateTime(timezone=True), nullable=True, index=True)  # soft delete
+
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), onupdate=func.now())
-    department_id = Column(Integer, ForeignKey("departments.id"), nullable=True)
+    department_id = Column(Integer, ForeignKey("departments.id"), nullable=True, index=True)
 
     assets = relationship("Asset", back_populates="assigned_to_user")
     purchase_requests = relationship("PurchaseRequest", back_populates="requester")
     department = relationship("Department", back_populates="users")
+    role_assignments = relationship(
+        "UserRole", back_populates="user", cascade="all, delete-orphan", lazy="selectin"
+    )
 
 
 class Category(Base):
@@ -32,7 +57,7 @@ class Category(Base):
     id = Column(Integer, primary_key=True, index=True)
     name = Column(String(100), nullable=False)
     code = Column(String(50), unique=True, index=True)
-    parent_id = Column(Integer, ForeignKey("categories.id"), nullable=True)
+    parent_id = Column(Integer, ForeignKey("categories.id"), nullable=True, index=True)
     description = Column(Text)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), onupdate=func.now())
@@ -52,7 +77,7 @@ class Supplier(Base):
     email = Column(String(100))
     address = Column(Text)
     description = Column(Text)
-    is_active = Column(Boolean, default=True)
+    is_active = Column(Boolean, default=True, nullable=False, server_default=text("true"))
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), onupdate=func.now())
 
@@ -66,7 +91,7 @@ class Department(Base):
     id = Column(Integer, primary_key=True, index=True)
     name = Column(String(100), nullable=False)
     code = Column(String(50), unique=True, index=True)
-    parent_id = Column(Integer, ForeignKey("departments.id"), nullable=True)
+    parent_id = Column(Integer, ForeignKey("departments.id"), nullable=True, index=True)
     description = Column(Text)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), onupdate=func.now())
@@ -91,31 +116,31 @@ class Asset(Base):
     name = Column(String(200), nullable=False)
     asset_code = Column(String(100), unique=True, index=True, nullable=False)
     serial_number = Column(String(100), unique=True, index=True)
-    category_id = Column(Integer, ForeignKey("categories.id"), nullable=False)
-    supplier_id = Column(Integer, ForeignKey("suppliers.id"), nullable=True)
-    department_id = Column(Integer, ForeignKey("departments.id"), nullable=True)
-    assigned_to = Column(Integer, ForeignKey("users.id"), nullable=True)
-    
-    status = Column(Enum(AssetStatus), default=AssetStatus.IDLE, nullable=False)
-    purchase_date = Column(Date, nullable=True)  # 购入日期（纯日期，无时间）
-    purchase_price = Column(Float, nullable=True)
-    warranty_expire_date = Column(DateTime(timezone=True), nullable=True)
-    
+    category_id = Column(Integer, ForeignKey("categories.id"), nullable=False, index=True)
+    supplier_id = Column(Integer, ForeignKey("suppliers.id"), nullable=True, index=True)
+    department_id = Column(Integer, ForeignKey("departments.id"), nullable=True, index=True)
+    assigned_to = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
+
+    status = Column(Enum(AssetStatus), default=AssetStatus.IDLE, nullable=False, index=True)
+    purchase_date = Column(Date, nullable=True)
+    purchase_price = Column(Numeric(14, 2), nullable=True)
+    warranty_expire_date = Column(Date, nullable=True, index=True)
+
     description = Column(Text)
     specs = Column(Text)  # JSON string for specifications
-    region = Column(String(100), nullable=True)  # 地区
-    
-    # New fields
+    region = Column(String(100), nullable=True, index=True)
+
     brand = Column(String(100), nullable=True)
     model = Column(String(100), nullable=True)
     location = Column(String(200), nullable=True)
-    importance_level = Column(String(20), nullable=True)  # critical/important/normal/low
-    deleted_at = Column(DateTime(timezone=True), nullable=True)  # Soft delete
-    # Depreciation fields
-    depreciation_years = Column(Integer, nullable=True)  # 折旧年限（年），默认5年
-    depreciation_method = Column(String(20), nullable=True)  # straight-line / declining-balance
-    salvage_rate = Column(Float, nullable=True)  # 残值率（百分比形式，如 5 表示 5%，非 0.05）
-    
+    importance_level = Column(String(20), nullable=True, index=True)
+    deleted_at = Column(DateTime(timezone=True), nullable=True, index=True)  # soft delete
+
+    depreciation_years = Column(Integer, nullable=True)
+    depreciation_method = Column(String(20), nullable=True)
+    # percentage form: 5 means 5%
+    salvage_rate = Column(Numeric(6, 2), nullable=True)
+
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), onupdate=func.now())
 
@@ -139,22 +164,27 @@ class PurchaseRequest(Base):
     id = Column(Integer, primary_key=True, index=True)
     title = Column(String(200), nullable=False)
     description = Column(Text)
-    category_id = Column(Integer, ForeignKey("categories.id"), nullable=True)
-    supplier_id = Column(Integer, ForeignKey("suppliers.id"), nullable=True)
-    requester_id = Column(Integer, ForeignKey("users.id"), nullable=False)
-    
-    quantity = Column(Integer, default=1)
-    estimated_price = Column(Float, nullable=True)
-    actual_price = Column(Float, nullable=True)
-    
-    status = Column(Enum(PurchaseRequestStatus), default=PurchaseRequestStatus.DRAFT, nullable=False)
-    
+    category_id = Column(Integer, ForeignKey("categories.id"), nullable=True, index=True)
+    supplier_id = Column(Integer, ForeignKey("suppliers.id"), nullable=True, index=True)
+    requester_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+
+    quantity = Column(Integer, default=1, nullable=False, server_default=text("1"))
+    estimated_price = Column(Numeric(14, 2), nullable=True)
+    actual_price = Column(Numeric(14, 2), nullable=True)
+
+    status = Column(
+        Enum(PurchaseRequestStatus),
+        default=PurchaseRequestStatus.DRAFT,
+        nullable=False,
+        index=True,
+    )
+
     approver_comment = Column(Text)
     approved_at = Column(DateTime(timezone=True), nullable=True)
     purchased_at = Column(DateTime(timezone=True), nullable=True)
-    
-    region = Column(String(100), nullable=True)  # 采购地区
-    
+
+    region = Column(String(100), nullable=True)
+
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), onupdate=func.now())
 
@@ -165,17 +195,18 @@ class PurchaseRequest(Base):
 
 class AssetTransferLog(Base):
     """资产转移记录"""
+
     __tablename__ = "asset_transfer_logs"
 
     id = Column(Integer, primary_key=True, index=True)
-    asset_id = Column(Integer, ForeignKey("assets.id"), nullable=False)
-    from_user_id = Column(Integer, ForeignKey("users.id"), nullable=True)  # 原使用人
-    to_user_id = Column(Integer, ForeignKey("users.id"), nullable=True)  # 新使用人
-    from_department_id = Column(Integer, ForeignKey("departments.id"), nullable=True)  # 原部门
-    to_department_id = Column(Integer, ForeignKey("departments.id"), nullable=True)  # 新部门
+    asset_id = Column(Integer, ForeignKey("assets.id"), nullable=False, index=True)
+    from_user_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
+    to_user_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
+    from_department_id = Column(Integer, ForeignKey("departments.id"), nullable=True)
+    to_department_id = Column(Integer, ForeignKey("departments.id"), nullable=True)
     transfer_type = Column(String(50), nullable=False)  # assign/transfer/revoke
-    reason = Column(Text, nullable=True)  # 转移原因
-    operator_id = Column(Integer, ForeignKey("users.id"), nullable=False)  # 操作人
+    reason = Column(Text, nullable=True)
+    operator_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
     asset = relationship("Asset")

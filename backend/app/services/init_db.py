@@ -1,121 +1,191 @@
+"""First-boot bootstrap.
+
+Schema creation is Alembic's job; this module only seeds reference data and the
+initial administrator. It is idempotent and never modifies existing rows.
+"""
+from __future__ import annotations
+
 import logging
+import secrets
+import string
+
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
-from app.models import User, Category, Supplier, Department, Asset, AssetStatus
-from app.models import SystemSettings  # noqa: F401 - ensures table is created on startup
-from app.core.security import get_password_hash
-from app.core.database import AsyncSessionLocal, init_db
-import asyncio
+
+from app.core.config import settings
+from app.core.database import AsyncSessionLocal
+from app.core.rbac import ROLE_DEFINITIONS
+from app.core.security import hash_password
+from app.models.approval_flow import ApprovalFlow
+from app.models.models import Category, Department, Supplier, User
+from app.models.rbac import Role
+from app.models.system_settings import SystemSettings
+from app.services.purchase_service import BIZ_TYPE, DEFAULT_FLOW_CODE
 
 logger = logging.getLogger(__name__)
 
+# Transaction-level advisory lock so that several Gunicorn workers starting at the
+# same time cannot each create an administrator or duplicate reference rows.
+BOOTSTRAP_LOCK_KEY = 0x4954415353455431
 
-async def create_default_admin(db: AsyncSession):
-    """Create default admin user"""
-    result = await db.execute(select(User).where(User.username == "admin"))
-    existing_admin = result.scalar_one_or_none()
-    
-    if not existing_admin:
-        admin = User(
-            username="admin",
-            email="admin@example.com",
-            full_name="系统管理员",
-            hashed_password=get_password_hash("admin123"),
-            is_superuser=True,
-            is_active=True,
-            password_change_required=True  # SECURITY: Force password change on first login
+
+def generate_initial_password() -> str:
+    """Random password that satisfies the policy (3 character classes)."""
+    alphabet = string.ascii_letters + string.digits
+    body = "".join(secrets.choice(alphabet) for _ in range(16))
+    return f"{body}Aa1!"
+
+
+async def seed_roles(db: AsyncSession) -> None:
+    existing = {
+        role.code: role for role in (await db.execute(select(Role))).scalars().all()
+    }
+    for code, definition in ROLE_DEFINITIONS.items():
+        role = existing.get(code)
+        if role is None:
+            db.add(
+                Role(
+                    code=code,
+                    name=definition["name"],
+                    description=definition["description"],
+                    permissions=list(definition["permissions"]),
+                    is_builtin=True,
+                )
+            )
+            logger.info("创建内置角色 %s", code)
+        elif role.is_builtin and list(role.permissions or []) != list(definition["permissions"]):
+            role.permissions = list(definition["permissions"])
+            logger.info("同步内置角色权限 %s", code)
+    await db.flush()
+
+
+async def seed_settings(db: AsyncSession) -> None:
+    if await db.get(SystemSettings, 1) is None:
+        db.add(SystemSettings(id=1))
+        logger.info("初始化系统设置")
+        await db.flush()
+
+
+async def seed_default_flow(db: AsyncSession) -> None:
+    result = await db.execute(
+        select(ApprovalFlow).where(ApprovalFlow.flow_code == DEFAULT_FLOW_CODE)
+    )
+    if result.scalar_one_or_none() is None:
+        db.add(
+            ApprovalFlow(
+                name="采购审批流（默认）",
+                flow_code=DEFAULT_FLOW_CODE,
+                applicable_to=BIZ_TYPE,
+                steps=[{"step": 1, "role": "admin", "threshold": 0}],
+                is_active=True,
+            )
         )
-        db.add(admin)
-        logger.info("Created default admin user.")
+        logger.info("创建默认采购审批流程")
+        await db.flush()
+
+
+async def ensure_admin(db: AsyncSession) -> None:
+    """Create the first superuser. Never touches an existing account."""
+    result = await db.execute(select(User).where(User.is_superuser.is_(True)).limit(1))
+    if result.scalar_one_or_none() is not None:
+        return
+
+    password = settings.ADMIN_INIT_PASSWORD
+    generated = False
+    if not password:
+        password = generate_initial_password()
+        generated = True
+
+    admin = User(
+        username=settings.ADMIN_INIT_USERNAME,
+        email=settings.ADMIN_INIT_EMAIL,
+        full_name="系统管理员",
+        hashed_password=hash_password(password),
+        is_superuser=True,
+        is_active=True,
+        password_change_required=True,
+    )
+    db.add(admin)
+    await db.flush()
+
+    if generated:
+        logger.warning(
+            "已创建初始管理员 %s，初始密码（仅此一次显示）：%s —— 请立即登录并修改密码",
+            settings.ADMIN_INIT_USERNAME,
+            password,
+        )
     else:
-        # SECURITY: Mark existing admin as requiring password change
-        if not existing_admin.password_change_required:
-            existing_admin.password_change_required = True
-            logger.info("Updated admin user: password_change_required=True")
+        logger.warning(
+            "已使用 ADMIN_INIT_PASSWORD 创建初始管理员 %s，请登录后立即修改密码",
+            settings.ADMIN_INIT_USERNAME,
+        )
 
 
-async def create_sample_data(db: AsyncSession):
-    """Create sample categories"""
+async def seed_demo_data(db: AsyncSession) -> None:
     categories = [
-        {"name": "计算机设备", "code": "COMPUTER", "description": "台式机、笔记本、服务器等"},
-        {"name": "网络设备", "code": "NETWORK", "description": "路由器、交换机、防火墙等"},
-        {"name": "办公设备", "code": "OFFICE", "description": "打印机、扫描仪、投影仪等"},
-        {"name": "软件资产", "code": "SOFTWARE", "description": "操作系统、应用软件等"},
-        {"name": "存储设备", "code": "STORAGE", "description": "硬盘、U盘、存储阵列等"},
+        ("计算机设备", "COMPUTER", "台式机、笔记本、服务器等"),
+        ("网络设备", "NETWORK", "路由器、交换机、防火墙等"),
+        ("办公设备", "OFFICE", "打印机、扫描仪、投影仪等"),
+        ("软件资产", "SOFTWARE", "操作系统、应用软件等"),
+        ("存储设备", "STORAGE", "硬盘、U盘、存储阵列等"),
     ]
-    
-    created_categories = []
-    for cat_data in categories:
-        result = await db.execute(select(Category).where(Category.code == cat_data["code"]))
-        if not result.scalar_one_or_none():
-            cat = Category(**cat_data)
-            db.add(cat)
-            created_categories.append(cat_data["name"])
-    
-    if created_categories:
-        logger.info(f"Created categories: {', '.join(created_categories)}")
+    for name, code, description in categories:
+        exists = await db.execute(select(Category.id).where(Category.code == code))
+        if exists.scalar_one_or_none() is None:
+            db.add(Category(name=name, code=code, description=description))
 
-
-async def create_sample_suppliers(db: AsyncSession):
-    """Create sample suppliers"""
-    suppliers = [
-        {"name": "联想官方旗舰店", "code": "LENOVO", "contact_person": "张经理", "phone": "400-100-1234", "email": "business@lenovo.com"},
-        {"name": "戴尔官方商城", "code": "DELL", "contact_person": "李经理", "phone": "400-888-8555", "email": "enterprise@dell.com"},
-        {"name": "华为企业业务", "code": "HUAWEI", "contact_person": "王经理", "phone": "400-822-9999", "email": "enterprise@huawei.com"},
-        {"name": "思科官方", "code": "CISCO", "contact_person": "John", "phone": "800-200-5555", "email": "cn-sales@cisco.com"},
-    ]
-    
-    created = []
-    for sup_data in suppliers:
-        result = await db.execute(select(Supplier).where(Supplier.code == sup_data["code"]))
-        if not result.scalar_one_or_none():
-            sup = Supplier(**sup_data)
-            db.add(sup)
-            created.append(sup_data["name"])
-    
-    if created:
-        logger.info(f"Created suppliers: {', '.join(created)}")
-
-
-async def create_sample_departments(db: AsyncSession):
-    """Create sample departments"""
     departments = [
-        {"name": "技术部", "code": "TECH", "description": "负责技术研发和系统维护"},
-        {"name": "市场部", "code": "MARKETING", "description": "负责市场推广和品牌建设"},
-        {"name": "销售部", "code": "SALES", "description": "负责产品销售和客户维护"},
-        {"name": "财务部", "code": "FINANCE", "description": "负责财务管理和成本控制"},
-        {"name": "人力资源部", "code": "HR", "description": "负责人员招聘和培训"},
+        ("技术部", "TECH", "负责技术研发和系统维护"),
+        ("市场部", "MARKETING", "负责市场推广和品牌建设"),
+        ("销售部", "SALES", "负责产品销售和客户维护"),
+        ("财务部", "FINANCE", "负责财务管理和成本控制"),
+        ("人力资源部", "HR", "负责人员招聘和培训"),
     ]
-    
-    created = []
-    for dept_data in departments:
-        result = await db.execute(select(Department).where(Department.code == dept_data["code"]))
-        if not result.scalar_one_or_none():
-            dept = Department(**dept_data)
-            db.add(dept)
-            created.append(dept_data["name"])
-    
-    if created:
-        logger.info(f"Created departments: {', '.join(created)}")
+    for name, code, description in departments:
+        exists = await db.execute(select(Department.id).where(Department.code == code))
+        if exists.scalar_one_or_none() is None:
+            db.add(Department(name=name, code=code, description=description))
+
+    suppliers = [
+        ("联想官方旗舰店", "LENOVO", "张经理", "400-100-1234", "business@lenovo.com"),
+        ("戴尔官方商城", "DELL", "李经理", "400-888-8555", "enterprise@dell.com"),
+        ("华为企业业务", "HUAWEI", "王经理", "400-822-9999", "enterprise@huawei.com"),
+        ("思科官方", "CISCO", "John", "800-200-5555", "cn-sales@cisco.com"),
+    ]
+    for name, code, contact, phone, email in suppliers:
+        exists = await db.execute(select(Supplier.id).where(Supplier.code == code))
+        if exists.scalar_one_or_none() is None:
+            db.add(
+                Supplier(
+                    name=name,
+                    code=code,
+                    contact_person=contact,
+                    phone=phone,
+                    email=email,
+                )
+            )
+    await db.flush()
+    logger.info("已写入演示数据（SEED_DEMO_DATA=true）")
 
 
-async def init_sample_data():
-    """Initialize sample data"""
-    # First create all tables
-    await init_db()
-    # Then insert sample data
+async def bootstrap() -> None:
+    """Seed reference data. Safe to run on every start."""
     async with AsyncSessionLocal() as db:
         try:
-            await create_default_admin(db)
-            await create_sample_data(db)
-            await create_sample_suppliers(db)
-            await create_sample_departments(db)
+            bind = db.bind
+            if bind is not None and bind.dialect.name == "postgresql":
+                # Serialise concurrent workers; released on commit/rollback.
+                await db.execute(
+                    text("SELECT pg_advisory_xact_lock(:key)"), {"key": BOOTSTRAP_LOCK_KEY}
+                )
+            await seed_roles(db)
+            await seed_settings(db)
+            await seed_default_flow(db)
+            await ensure_admin(db)
+            if settings.SEED_DEMO_DATA:
+                await seed_demo_data(db)
             await db.commit()
-            logger.info("Sample data initialization completed.")
-        except Exception as e:
-            logger.error(f"Error initializing sample data: {e}")
+        except Exception:
             await db.rollback()
-
-
-if __name__ == "__main__":
-    asyncio.run(init_sample_data())
+            logger.exception("初始化数据失败")
+            raise

@@ -1,44 +1,112 @@
-from pydantic import BaseModel, ConfigDict, Field
-from typing import Optional, List
-from datetime import datetime, date
+"""Pydantic schemas.
+
+Money fields are parsed as ``Decimal`` (so ``12.345`` cannot silently become
+``12.34`` in a float) and serialised back as JSON numbers for the existing
+frontend. Statuses are enums, so an invalid value is a 422 instead of a
+database error at insert time.
+"""
+from __future__ import annotations
+
+from datetime import date, datetime
+from decimal import Decimal
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, field_serializer
+
+from app.models.models import AssetStatus, PurchaseRequestStatus
+
+Money = Decimal
+ImportanceLevel = Literal["critical", "important", "normal", "low"]
+DepreciationMethod = Literal["straight-line", "declining-balance"]
+TransferType = Literal["assign", "transfer", "revoke"]
 
 
-# ============ User Schemas ============
+def _money_out(value: Decimal | None) -> float | None:
+    return float(round(value, 2)) if value is not None else None
+
+
+# ============ RBAC ============
+class ScopeModel(BaseModel):
+    scope_type: Literal["global", "department"] = "global"
+    scope_id: int | None = None
+
+
+class RoleAssignment(BaseModel):
+    role_code: str
+    scope_type: Literal["global", "department"] = "global"
+    scope_id: int | None = None
+
+
+class UserRolesUpdate(BaseModel):
+    assignments: list[RoleAssignment] = Field(default_factory=list)
+
+
+class RoleResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    code: str
+    name: str
+    description: str | None = None
+    permissions: list[str] = Field(default_factory=list)
+    is_builtin: bool = True
+
+
+# ============ User ============
 class UserBase(BaseModel):
-    username: str
-    email: str
-    full_name: Optional[str] = None
+    username: str = Field(..., min_length=3, max_length=50, pattern=r"^[A-Za-z0-9._-]+$")
+    email: str = Field(..., max_length=100)
+    full_name: str | None = Field(default=None, max_length=100)
 
 
 class UserCreate(UserBase):
-    password: str = Field(..., min_length=8, description="密码至少8个字符")
+    password: str = Field(..., description="密码需满足强度策略")
     is_superuser: bool = False
+    is_active: bool = True
 
 
 class UserUpdate(BaseModel):
-    email: Optional[str] = None
-    full_name: Optional[str] = None
-    password: Optional[str] = None
-    is_active: Optional[bool] = None
-    is_superuser: Optional[bool] = None
+    email: str | None = Field(default=None, max_length=100)
+    full_name: str | None = Field(default=None, max_length=100)
+    password: str | None = None
+    is_active: bool | None = None
+    is_superuser: bool | None = None
+    department_id: int | None = None
 
 
 class UserResponse(UserBase):
     model_config = ConfigDict(from_attributes=True)
-    
+
     id: int
     is_active: bool
     is_superuser: bool
     password_change_required: bool = False
+    department_id: int | None = None
+    last_login_at: datetime | None = None
     created_at: datetime
+    roles: list[str] = Field(default_factory=list)
+    permissions: list[str] = Field(default_factory=list)
+    scopes: list[ScopeModel] = Field(default_factory=list)
 
 
 class UserListResponse(BaseModel):
     total: int
-    items: List[UserResponse]
+    items: list[UserResponse]
 
 
-# ============ Auth Schemas ============
+class UserPermissionsResponse(BaseModel):
+    roles: list[str] = Field(default_factory=list)
+    permissions: list[str] = Field(default_factory=list)
+    scopes: list[ScopeModel] = Field(default_factory=list)
+    is_superuser: bool = False
+
+
+class PasswordResetResponse(BaseModel):
+    temporary_password: str
+    message: str = "临时密码已生成，请通过安全渠道告知用户，首次登录必须修改"
+
+
+# ============ Auth ============
 class Token(BaseModel):
     access_token: str
     token_type: str = "bearer"
@@ -46,8 +114,8 @@ class Token(BaseModel):
 
 
 class TokenPayload(BaseModel):
-    sub: Optional[int] = None
-    exp: Optional[datetime] = None
+    sub: int | None = None
+    exp: datetime | None = None
 
 
 class LoginRequest(BaseModel):
@@ -60,12 +128,16 @@ class PasswordChangeRequest(BaseModel):
     new_password: str
 
 
-# ============ Category Schemas ============
+class AdminPasswordChangeRequest(BaseModel):
+    new_password: str
+
+
+# ============ Category ============
 class CategoryBase(BaseModel):
-    name: str
-    code: Optional[str] = None
-    parent_id: Optional[int] = None
-    description: Optional[str] = None
+    name: str = Field(..., min_length=1, max_length=100)
+    code: str | None = Field(default=None, max_length=50)
+    parent_id: int | None = None
+    description: str | None = None
 
 
 class CategoryCreate(CategoryBase):
@@ -73,29 +145,29 @@ class CategoryCreate(CategoryBase):
 
 
 class CategoryUpdate(BaseModel):
-    name: Optional[str] = None
-    code: Optional[str] = None
-    parent_id: Optional[int] = None
-    description: Optional[str] = None
+    name: str | None = Field(default=None, min_length=1, max_length=100)
+    code: str | None = Field(default=None, max_length=50)
+    parent_id: int | None = None
+    description: str | None = None
 
 
 class CategoryResponse(CategoryBase):
     model_config = ConfigDict(from_attributes=True)
-    
+
     id: int
     created_at: datetime
-    children: List["CategoryResponse"] = []
+    children: list["CategoryResponse"] = Field(default_factory=list)
 
 
-# ============ Supplier Schemas ============
+# ============ Supplier ============
 class SupplierBase(BaseModel):
-    name: str
-    code: Optional[str] = None
-    contact_person: Optional[str] = None
-    phone: Optional[str] = None
-    email: Optional[str] = None
-    address: Optional[str] = None
-    description: Optional[str] = None
+    name: str = Field(..., min_length=1, max_length=200)
+    code: str | None = Field(default=None, max_length=50)
+    contact_person: str | None = Field(default=None, max_length=100)
+    phone: str | None = Field(default=None, max_length=50)
+    email: str | None = Field(default=None, max_length=100)
+    address: str | None = None
+    description: str | None = None
 
 
 class SupplierCreate(SupplierBase):
@@ -103,30 +175,30 @@ class SupplierCreate(SupplierBase):
 
 
 class SupplierUpdate(BaseModel):
-    name: Optional[str] = None
-    code: Optional[str] = None
-    contact_person: Optional[str] = None
-    phone: Optional[str] = None
-    email: Optional[str] = None
-    address: Optional[str] = None
-    description: Optional[str] = None
-    is_active: Optional[bool] = None
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    code: str | None = Field(default=None, max_length=50)
+    contact_person: str | None = Field(default=None, max_length=100)
+    phone: str | None = Field(default=None, max_length=50)
+    email: str | None = Field(default=None, max_length=100)
+    address: str | None = None
+    description: str | None = None
+    is_active: bool | None = None
 
 
 class SupplierResponse(SupplierBase):
     model_config = ConfigDict(from_attributes=True)
-    
+
     id: int
     is_active: bool
     created_at: datetime
 
 
-# ============ Department Schemas ============
+# ============ Department ============
 class DepartmentBase(BaseModel):
-    name: str
-    code: Optional[str] = None
-    parent_id: Optional[int] = None
-    description: Optional[str] = None
+    name: str = Field(..., min_length=1, max_length=100)
+    code: str | None = Field(default=None, max_length=50)
+    parent_id: int | None = None
+    description: str | None = None
 
 
 class DepartmentCreate(DepartmentBase):
@@ -134,44 +206,43 @@ class DepartmentCreate(DepartmentBase):
 
 
 class DepartmentUpdate(BaseModel):
-    name: Optional[str] = None
-    code: Optional[str] = None
-    parent_id: Optional[int] = None
-    description: Optional[str] = None
+    name: str | None = Field(default=None, min_length=1, max_length=100)
+    code: str | None = Field(default=None, max_length=50)
+    parent_id: int | None = None
+    description: str | None = None
 
 
 class DepartmentResponse(DepartmentBase):
     model_config = ConfigDict(from_attributes=True)
-    
+
     id: int
     created_at: datetime
-    children: List["DepartmentResponse"] = []
+    children: list["DepartmentResponse"] = Field(default_factory=list)
 
 
-# ============ Asset Schemas ============
+# ============ Asset ============
 class AssetBase(BaseModel):
-    name: str
-    asset_code: str
-    serial_number: Optional[str] = None
+    name: str = Field(..., min_length=1, max_length=200)
+    asset_code: str = Field(..., min_length=1, max_length=100)
+    serial_number: str | None = Field(default=None, max_length=100)
     category_id: int
-    supplier_id: Optional[int] = None
-    department_id: Optional[int] = None
-    assigned_to: Optional[int] = None
-    status: str = "idle"
-    purchase_date: Optional[date] = None
-    purchase_price: Optional[float] = None
-    warranty_expire_date: Optional[datetime] = None
-    description: Optional[str] = None
-    specs: Optional[str] = None
-    region: Optional[str] = None
-    # New fields
-    brand: Optional[str] = None
-    model: Optional[str] = None
-    location: Optional[str] = None
-    importance_level: Optional[str] = None
-    depreciation_years: Optional[int] = None
-    depreciation_method: Optional[str] = None
-    salvage_rate: Optional[float] = None
+    supplier_id: int | None = None
+    department_id: int | None = None
+    assigned_to: int | None = None
+    status: AssetStatus = AssetStatus.IDLE
+    purchase_date: date | None = None
+    purchase_price: Money | None = Field(default=None, ge=0, max_digits=14, decimal_places=2)
+    warranty_expire_date: date | None = None
+    description: str | None = None
+    specs: str | None = None
+    region: str | None = Field(default=None, max_length=100)
+    brand: str | None = Field(default=None, max_length=100)
+    model: str | None = Field(default=None, max_length=100)
+    location: str | None = Field(default=None, max_length=200)
+    importance_level: ImportanceLevel | None = None
+    depreciation_years: int | None = Field(default=None, ge=1, le=50)
+    depreciation_method: DepreciationMethod | None = None
+    salvage_rate: Money | None = Field(default=None, ge=0, le=100, max_digits=6, decimal_places=2)
 
 
 class AssetCreate(AssetBase):
@@ -179,50 +250,67 @@ class AssetCreate(AssetBase):
 
 
 class AssetUpdate(BaseModel):
-    name: Optional[str] = None
-    asset_code: Optional[str] = None
-    serial_number: Optional[str] = None
-    category_id: Optional[int] = None
-    supplier_id: Optional[int] = None
-    department_id: Optional[int] = None
-    assigned_to: Optional[int] = None
-    status: Optional[str] = None
-    purchase_date: Optional[date] = None
-    purchase_price: Optional[float] = None
-    warranty_expire_date: Optional[datetime] = None
-    description: Optional[str] = None
-    specs: Optional[str] = None
-    region: Optional[str] = None
-    # New fields
-    brand: Optional[str] = None
-    model: Optional[str] = None
-    location: Optional[str] = None
-    importance_level: Optional[str] = None
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    asset_code: str | None = Field(default=None, min_length=1, max_length=100)
+    serial_number: str | None = Field(default=None, max_length=100)
+    category_id: int | None = None
+    supplier_id: int | None = None
+    department_id: int | None = None
+    assigned_to: int | None = None
+    status: AssetStatus | None = None
+    purchase_date: date | None = None
+    purchase_price: Money | None = Field(default=None, ge=0, max_digits=14, decimal_places=2)
+    warranty_expire_date: date | None = None
+    description: str | None = None
+    specs: str | None = None
+    region: str | None = Field(default=None, max_length=100)
+    brand: str | None = Field(default=None, max_length=100)
+    model: str | None = Field(default=None, max_length=100)
+    location: str | None = Field(default=None, max_length=200)
+    importance_level: ImportanceLevel | None = None
+    depreciation_years: int | None = Field(default=None, ge=1, le=50)
+    depreciation_method: DepreciationMethod | None = None
+    salvage_rate: Money | None = Field(default=None, ge=0, le=100, max_digits=6, decimal_places=2)
 
 
 class AssetResponse(AssetBase):
     model_config = ConfigDict(from_attributes=True)
-    
+
     id: int
     created_at: datetime
-    updated_at: Optional[datetime] = None
-    deleted_at: Optional[datetime] = None
+    updated_at: datetime | None = None
+    deleted_at: datetime | None = None
+
+    @field_serializer("purchase_price", "salvage_rate")
+    def _serialize_money(self, value: Decimal | None) -> float | None:
+        return _money_out(value)
 
 
 class AssetListResponse(BaseModel):
     total: int
-    items: List[AssetResponse]
+    items: list[AssetResponse]
 
 
-# ============ Purchase Request Schemas ============
+class AssetBatchRequest(BaseModel):
+    asset_ids: list[int] = Field(..., min_length=1, max_length=500)
+
+
+class AssetBatchTransferRequest(BaseModel):
+    asset_ids: list[int] = Field(..., min_length=1, max_length=500)
+    to_user_id: int | None = None
+    to_department_id: int | None = None
+    reason: str | None = Field(default=None, max_length=500)
+
+
+# ============ Purchase request ============
 class PurchaseRequestBase(BaseModel):
-    title: str
-    description: Optional[str] = None
-    category_id: Optional[int] = None
-    supplier_id: Optional[int] = None
-    quantity: int = 1
-    estimated_price: Optional[float] = None
-    region: Optional[str] = None
+    title: str = Field(..., min_length=1, max_length=200)
+    description: str | None = None
+    category_id: int | None = None
+    supplier_id: int | None = None
+    quantity: int = Field(default=1, ge=1, le=100000)
+    estimated_price: Money | None = Field(default=None, ge=0, max_digits=14, decimal_places=2)
+    region: str | None = Field(default=None, max_length=100)
 
 
 class PurchaseRequestCreate(PurchaseRequestBase):
@@ -230,38 +318,45 @@ class PurchaseRequestCreate(PurchaseRequestBase):
 
 
 class PurchaseRequestUpdate(BaseModel):
-    title: Optional[str] = None
-    description: Optional[str] = None
-    category_id: Optional[int] = None
-    supplier_id: Optional[int] = None
-    quantity: Optional[int] = None
-    estimated_price: Optional[float] = None
-    actual_price: Optional[float] = None
-    status: Optional[str] = None
-    approver_comment: Optional[str] = None
-    region: Optional[str] = None
+    """Status is deliberately absent: it only changes through the workflow."""
+
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    description: str | None = None
+    category_id: int | None = None
+    supplier_id: int | None = None
+    quantity: int | None = Field(default=None, ge=1, le=100000)
+    estimated_price: Money | None = Field(default=None, ge=0, max_digits=14, decimal_places=2)
+    region: str | None = Field(default=None, max_length=100)
 
 
 class PurchaseRequestResponse(PurchaseRequestBase):
     model_config = ConfigDict(from_attributes=True)
-    
+
     id: int
     requester_id: int
-    status: str
-    actual_price: Optional[float] = None
-    approver_comment: Optional[str] = None
-    approved_at: Optional[datetime] = None
-    purchased_at: Optional[datetime] = None
+    status: PurchaseRequestStatus
+    actual_price: Money | None = None
+    approver_comment: str | None = None
+    approved_at: datetime | None = None
+    purchased_at: datetime | None = None
     created_at: datetime
-    region: Optional[str] = None
+
+    @field_serializer("estimated_price", "actual_price")
+    def _serialize_money(self, value: Decimal | None) -> float | None:
+        return _money_out(value)
 
 
 class PurchaseRequestListResponse(BaseModel):
     total: int
-    items: List[PurchaseRequestResponse]
+    items: list[PurchaseRequestResponse]
 
 
-# ============ Dashboard Schemas ============
+class PurchaseActionRequest(BaseModel):
+    comment: str | None = Field(default=None, max_length=1000)
+    actual_price: Money | None = Field(default=None, ge=0, max_digits=14, decimal_places=2)
+
+
+# ============ Dashboard ============
 class DashboardStats(BaseModel):
     total_assets: int
     total_categories: int
@@ -269,37 +364,37 @@ class DashboardStats(BaseModel):
     total_departments: int
     total_users: int
     total_purchase_requests: int
-    
-    assets_by_status: dict
-    assets_by_category: dict
-    recent_assets: List[AssetResponse]
-    pending_purchase_requests: List[PurchaseRequestResponse]
+
+    assets_by_status: dict[str, Any]
+    assets_by_category: dict[str, Any]
+    recent_assets: list[AssetResponse]
+    pending_purchase_requests: list[PurchaseRequestResponse]
 
 
 # ============ Common ============
 class PaginationParams(BaseModel):
-    page: int = 1
-    page_size: int = 20
+    page: int = Field(default=1, ge=1)
+    page_size: int = Field(default=20, ge=1, le=100)
 
 
 class ListResponse(BaseModel):
     total: int
-    items: List
+    items: list[Any]
 
 
 CategoryResponse.model_rebuild()
 DepartmentResponse.model_rebuild()
 
 
-# Asset Transfer Log schemas
+# ============ Asset transfer ============
 class AssetTransferLogBase(BaseModel):
     asset_id: int
     from_user_id: int | None = None
     to_user_id: int | None = None
     from_department_id: int | None = None
     to_department_id: int | None = None
-    transfer_type: str  # assign, transfer, revoke
-    reason: str | None = None
+    transfer_type: TransferType
+    reason: str | None = Field(default=None, max_length=500)
 
 
 class AssetTransferLogCreate(AssetTransferLogBase):
@@ -307,6 +402,8 @@ class AssetTransferLogCreate(AssetTransferLogBase):
 
 
 class AssetTransferLogResponse(AssetTransferLogBase):
+    model_config = ConfigDict(from_attributes=True)
+
     id: int
     operator_id: int
     created_at: datetime
@@ -317,13 +414,9 @@ class AssetTransferLogResponse(AssetTransferLogBase):
     to_department_name: str | None = None
     operator_name: str | None = None
 
-    class Config:
-        from_attributes = True
-
 
 class AssetTransferRequest(BaseModel):
-    """资产转移/分配请求"""
     asset_id: int
     to_user_id: int | None = None
     to_department_id: int | None = None
-    reason: str | None = None
+    reason: str | None = Field(default=None, max_length=500)
