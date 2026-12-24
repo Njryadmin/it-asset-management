@@ -71,7 +71,7 @@
   /* ── Text ── */
   --text-primary: #0F172A;
   --text-secondary: #475569;
-  --text-muted: #94A3B8;
+  --text-muted: #64748B;
   --text-disabled: #CBD5E1;
   --text-inverse: #FFFFFF;
 
@@ -132,7 +132,7 @@
   --sidebar-bg-active: #EFF6FF;
   --sidebar-text: #475569;
   --sidebar-text-active: #2563EB;
-  --sidebar-icon: #94A3B8;
+  --sidebar-icon: #64748B;
   --sidebar-icon-active: #3B82F6;
   --sidebar-border: #E2E8F0;
   --sidebar-width-collapsed: 64px;
@@ -232,8 +232,8 @@
   --el-border-color-hover: #CBD5E1;
   --el-text-color-primary: #0F172A;
   --el-text-color-regular: #475569;
-  --el-text-color-secondary: #94A3B8;
-  --el-text-color-placeholder: #CBD5E1;
+  --el-text-color-secondary: #64748B;
+  --el-text-color-placeholder: #64748B;
   --el-text-color-disabled: #CBD5E1;
   --el-input-bg-color: #FFFFFF;
   --el-input-border-color: #E2E8F0;

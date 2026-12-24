@@ -41,7 +41,7 @@
                 </div>
               </div>
             </el-popover>
-            <el-button type="primary" @click="showDialog('create')">
+            <el-button v-if="has('users:write')" type="primary" @click="showDialog('create')">
               <el-icon><Plus /></el-icon>
               新增用户
             </el-button>
@@ -77,11 +77,17 @@
               {{ row.fullName || '-' }}
             </template>
           </el-table-column>
-          <el-table-column v-if="col.visible && col.key === 'isSuperuser'" prop="isSuperuser" label="角色" width="100">
+          <el-table-column v-if="col.visible && col.key === 'isSuperuser'" prop="isSuperuser" label="角色" width="200">
             <template #default="{ row }">
-              <el-tag :type="row.isSuperuser ? 'danger' : 'primary'">
-                {{ row.isSuperuser ? '管理员' : '普通用户' }}
-              </el-tag>
+              <div class="role-tags">
+                <el-tag v-if="row.isSuperuser" type="danger" size="small">管理员</el-tag>
+                <el-tag v-for="code in (row.roles || [])" :key="code" type="primary" size="small">
+                  {{ roleLabelByCode(code) }}
+                </el-tag>
+                <el-tag v-if="!row.isSuperuser && !(row.roles && row.roles.length)" type="info" size="small">
+                  普通用户
+                </el-tag>
+              </div>
             </template>
           </el-table-column>
           <el-table-column v-if="col.visible && col.key === 'isActive'" prop="isActive" label="状态" width="80">
@@ -99,24 +105,54 @@
         </template>
         <el-table-column label="操作" min-width="200" fixed="right">
           <template #default="{ row }">
-            <div class="action-btn-group">
-              <span class="action-link" @click="showDialog('edit', row)">
+            <div v-if="has('users:write')" class="action-btn-group">
+              <span
+                class="action-link"
+                role="button"
+                tabindex="0"
+                :aria-label="`编辑用户 ${row.username}`"
+                @click="showDialog('edit', row)"
+                @keydown.enter.prevent="showDialog('edit', row)"
+              >
                 <el-icon><Edit /></el-icon>
                 <span>编辑</span>
               </span>
-              <span class="action-link" :class="row.isActive ? 'action-link--warning' : 'action-link--success'" @click="handleToggleStatus(row)">
+              <span
+                class="action-link"
+                :class="row.isActive ? 'action-link--warning' : 'action-link--success'"
+                role="button"
+                tabindex="0"
+                :aria-label="`${row.isActive ? '禁用' : '启用'}用户 ${row.username}`"
+                @click="handleToggleStatus(row)"
+                @keydown.enter.prevent="handleToggleStatus(row)"
+              >
                 <el-icon><Switch /></el-icon>
                 <span>{{ row.isActive ? '禁用' : '启用' }}</span>
               </span>
-              <span class="action-link action-link--warning" @click="handleResetPassword(row)">
+              <span
+                class="action-link action-link--warning"
+                role="button"
+                tabindex="0"
+                :aria-label="`重置 ${row.username} 的密码`"
+                @click="handleResetPassword(row)"
+                @keydown.enter.prevent="handleResetPassword(row)"
+              >
                 <el-icon><Key /></el-icon>
                 <span>重置密码</span>
               </span>
-              <span class="action-link action-link--danger" @click="handleDelete(row.id)">
+              <span
+                class="action-link action-link--danger"
+                role="button"
+                tabindex="0"
+                :aria-label="`删除用户 ${row.username}`"
+                @click="handleDelete(row.id)"
+                @keydown.enter.prevent="handleDelete(row.id)"
+              >
                 <el-icon><Delete /></el-icon>
                 <span>删除</span>
               </span>
             </div>
+            <span v-else class="no-action">只读</span>
           </template>
         </el-table-column>
       </el-table>
@@ -133,7 +169,7 @@
     </el-card>
 
     <!-- User Dialog -->
-    <el-dialog v-model="dialogVisible" :title="dialogTitle" width="90%" max-width="500px" class="custom-dialog">
+    <el-dialog v-model="dialogVisible" :title="dialogTitle" width="min(92vw, 560px)" class="custom-dialog">
       <el-form ref="formRef" :model="form" :rules="rules" label-width="100px">
         <el-form-item label="用户名" prop="username">
           <el-input id="user-username" name="username" v-model="form.username" placeholder="请输入用户名" :disabled="dialogMode === 'edit'" />
@@ -149,29 +185,71 @@
         </el-form-item>
         <el-form-item label="管理员">
           <el-switch v-model="form.is_superuser" />
+          <span class="field-hint">超级管理员拥有全部权限</span>
         </el-form-item>
+
+        <!-- 角色分配（RBAC） -->
+        <el-form-item label="角色">
+          <el-select
+            v-model="form.roleCodes"
+            multiple
+            collapse-tags-tooltip
+            placeholder="请选择角色"
+            style="width: 100%"
+            :loading="rolesLoading"
+          >
+            <el-option v-for="role in roleOptions" :key="role.code" :label="roleLabel(role)" :value="role.code" />
+          </el-select>
+          <div v-if="!has('roles:read')" class="field-hint">没有角色查看权限（roles:read），仅可调整已有角色</div>
+        </el-form-item>
+
+        <!-- 每个角色的数据范围 -->
+        <template v-if="form.roleCodes.length > 0">
+          <el-divider content-position="left">角色数据范围</el-divider>
+          <div class="role-scope-list">
+            <div v-for="code in form.roleCodes" :key="code" class="role-scope-item">
+              <template v-if="roleScopes[code]">
+                <div class="role-scope-item__title">{{ roleLabelByCode(code) }}</div>
+                <el-radio-group v-model="roleScopes[code].scopeType" size="small">
+                  <el-radio-button label="global">全局</el-radio-button>
+                  <el-radio-button label="department">指定部门</el-radio-button>
+                </el-radio-group>
+                <el-select
+                  v-if="roleScopes[code].scopeType === 'department'"
+                  v-model="roleScopes[code].scopeId"
+                  placeholder="请选择部门"
+                  filterable
+                  clearable
+                  style="width: 100%; margin-top: 6px"
+                >
+                  <el-option v-for="dept in flatDepartments" :key="dept.id" :label="dept.name" :value="dept.id" />
+                </el-select>
+              </template>
+            </div>
+          </div>
+        </template>
       </el-form>
       <template #footer>
-        <el-button @click="dialogVisible = false">取消</el-button>
-        <el-button type="primary" :loading="loading" @click="handleSubmit">确定</el-button>
+        <el-button :disabled="loading" @click="dialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="loading" :disabled="loading" @click="handleSubmit">确定</el-button>
       </template>
     </el-dialog>
 
     <!-- Password Dialog -->
-    <el-dialog v-model="passwordDialogVisible" title="修改密码" width="90%" max-width="400px" class="custom-dialog">
+    <el-dialog v-model="passwordDialogVisible" title="修改密码" width="min(92vw, 400px)" class="custom-dialog">
       <el-form>
         <el-form-item label="新密码">
           <el-input v-model="newPassword" type="password" placeholder="请输入新密码" show-password />
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="passwordDialogVisible = false">取消</el-button>
-        <el-button type="primary" @click="handleChangePassword">确定</el-button>
+        <el-button :disabled="passwordSaving" @click="passwordDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="passwordSaving" :disabled="passwordSaving" @click="handleChangePassword">确定</el-button>
       </template>
     </el-dialog>
 
     <!-- Password Reset Dialog -->
-    <el-dialog v-model="resetPasswordDialogVisible" title="重置密码" width="90%" max-width="420px" class="custom-dialog">
+    <el-dialog v-model="resetPasswordDialogVisible" title="重置密码" width="min(92vw, 420px)" class="custom-dialog">
       <div v-if="tempPassword" class="reset-password-result">
         <p class="reset-password-tip">临时密码（请复制保存）：</p>
         <el-input v-model="tempPassword" readonly click-to-select class="temp-password-input">
@@ -193,9 +271,12 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, onMounted } from 'vue'
+import { ref, reactive, computed, onMounted, watch } from 'vue'
 import { useUserStore } from '@/stores/users'
+import { useDepartmentStore } from '@/stores/departments'
 import { usersApi } from '@/api/users'
+import { rolesApi, ROLE_LABELS, type Role, type RoleAssignment, type ScopeType } from '@/api/roles'
+import { usePermissions } from '@/composables/usePermissions'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import type { FormInstance, FormRules } from 'element-plus'
 import type { User } from '@/types'
@@ -225,8 +306,14 @@ const {
 } = useColumnSettings('user-columns', defaultColumns)
 
 const userStore = useUserStore()
+const departmentStore = useDepartmentStore()
+const { has } = usePermissions()
 const formRef = ref<FormInstance>()
 const loading = ref(false)
+const passwordSaving = ref(false)
+const resettingId = ref<number | null>(null)
+const togglingId = ref<number | null>(null)
+const deletingId = ref<number | null>(null)
 const dialogVisible = ref(false)
 const dialogMode = ref<'create' | 'edit'>('create')
 const currentId = ref<number | null>(null)
@@ -237,13 +324,115 @@ const tempPassword = ref('')
 const resetPasswordUsername = ref('')
 const newPassword = ref('')
 
+// ── Roles / data scopes ──
+const roles = ref<Role[]>([])
+const rolesLoading = ref(false)
+const rolesLoaded = ref(false)
+const permissionLabels = ref<Record<string, string>>({})
+const roleScopes = reactive<Record<string, { scopeType: ScopeType; scopeId: number | null }>>({})
+
 const form = reactive({
   username: '',
   email: '',
   full_name: '',
   password: '',
-  is_superuser: false
+  is_superuser: false,
+  roleCodes: [] as string[]
 })
+
+// Role options = roles from GET /roles plus any role code already assigned to the user
+// (so a manager without roles:read still sees existing assignments)
+const roleOptions = computed<{ code: string; name?: string | null }[]>(() => {
+  const list: { code: string; name?: string | null }[] = roles.value.map(r => ({ code: r.code, name: r.name }))
+  for (const code of form.roleCodes) {
+    if (!list.some(r => r.code === code)) list.push({ code, name: null })
+  }
+  return list
+})
+
+const flatDepartments = computed(() => {
+  const result: any[] = []
+  function flatten(depts: any[], level = 0) {
+    for (const dept of depts) {
+      result.push({ ...dept, level })
+      if (dept.children?.length) flatten(dept.children, level + 1)
+    }
+  }
+  flatten(departmentStore.tree.length ? departmentStore.tree : departmentStore.departments)
+  return result
+})
+
+function roleLabel(role: { code: string; name?: string | null }) {
+  return role.name || ROLE_LABELS[role.code] || role.code
+}
+
+function roleLabelByCode(code: string) {
+  const role = roles.value.find(r => r.code === code)
+  return role?.name || ROLE_LABELS[code] || code
+}
+
+function rolePermissionCodes(code: string): string[] {
+  const role = roles.value.find(r => r.code === code)
+  if (!role) return []
+  return role.permissionCodes ?? role.permissions ?? []
+}
+
+// Labels come from GET /roles/permissions ({code: 中文说明}) — no hardcoded strings
+function permissionLabel(code: string) {
+  return permissionLabels.value[code] || code
+}
+
+// Keep a scope entry for every selected role
+watch(() => form.roleCodes.slice(), (codes) => {
+  for (const code of codes) {
+    if (!roleScopes[code]) {
+      roleScopes[code] = { scopeType: 'global', scopeId: null }
+    }
+  }
+})
+
+async function loadRoles() {
+  if (rolesLoaded.value || rolesLoading.value) return
+  if (!has('roles:read')) return
+  rolesLoading.value = true
+  try {
+    roles.value = await rolesApi.list()
+    rolesLoaded.value = true
+  } catch {
+    // Toast handled by the request interceptor — the dialog still works with the fallback labels
+  } finally {
+    rolesLoading.value = false
+  }
+  try {
+    permissionLabels.value = await rolesApi.listPermissions()
+  } catch {
+    // Optional: labels fall back to raw permission codes
+  }
+}
+
+async function loadDepartments() {
+  if (departmentStore.tree.length || departmentStore.departments.length) return
+  if (!has('departments:read')) return
+  await departmentStore.fetchTree().catch(() => {})
+}
+
+function clearRoleScopes() {
+  Object.keys(roleScopes).forEach(key => { delete roleScopes[key] })
+}
+
+function setRoleAssignments(assignments: Array<{ roleCode?: string; role_code?: string; scopeType?: ScopeType; scope_type?: ScopeType; scopeId?: number | null; scope_id?: number | null }>) {
+  clearRoleScopes()
+  form.roleCodes = []
+  for (const item of assignments) {
+    const code = item.roleCode || item.role_code
+    if (!code) continue
+    form.roleCodes.push(code)
+    roleScopes[code] = {
+      scopeType: (item.scopeType || item.scope_type || 'global') as ScopeType,
+      scopeId: item.scopeId ?? item.scope_id ?? null
+    }
+  }
+}
 
 const rules: FormRules = {
   username: [{ required: true, message: '请输入用户名', trigger: 'blur' }],
@@ -259,33 +448,43 @@ const rules: FormRules = {
 
 const dialogTitle = computed(() => dialogMode.value === 'create' ? '新增用户' : '编辑用户')
 
-function handleActionCommand(cmd: string, row: User) {
-  if (cmd === 'password') showPasswordDialog(row)
-  else if (cmd === 'delete') handleDelete(row.id)
-}
-
-function showDialog(mode: 'create' | 'edit', data?: User) {
+async function showDialog(mode: 'create' | 'edit', data?: User) {
   dialogMode.value = mode
   if (mode === 'create') {
     currentId.value = null
+    clearRoleScopes()
     Object.assign(form, {
       username: '',
       email: '',
       full_name: '',
       password: '',
-      is_superuser: false
+      is_superuser: false,
+      roleCodes: []
     })
   } else {
     currentId.value = data!.id
+    clearRoleScopes()
     Object.assign(form, {
       username: data!.username,
       email: data!.email,
       full_name: data!.fullName || '',
       password: '',
-      is_superuser: data!.isSuperuser
+      is_superuser: data!.isSuperuser,
+      roleCodes: []
     })
+    // Seed from the user object, then refresh the authoritative assignments from the API
+    setRoleAssignments((data!.roles || []).map(code => ({ roleCode: code })))
+    if (has('users:write')) {
+      rolesLoading.value = true
+      rolesApi.getUserRoles(data!.id)
+        .then(list => { if (list.length > 0) setRoleAssignments(list) })
+        .catch(() => {})
+        .finally(() => { rolesLoading.value = false })
+    }
   }
   dialogVisible.value = true
+  loadRoles()
+  loadDepartments()
 }
 
 function showPasswordDialog(user: User) {
@@ -294,59 +493,110 @@ function showPasswordDialog(user: User) {
   passwordDialogVisible.value = true
 }
 
-async function handleSubmit() {
-  if (!formRef.value) return
-  
-  await formRef.value.validate(async (valid) => {
-    if (valid) {
-      loading.value = true
-      try {
-        if (dialogMode.value === 'create') {
-          await userStore.createUser(form as any)
-          ElMessage.success('创建成功')
-        } else {
-          await userStore.updateUser(currentId.value!, form as any)
-          ElMessage.success('保存成功')
-        }
-        dialogVisible.value = false
-      } catch (error) {
-        // Error handled by interceptor
-      } finally {
-        loading.value = false
-      }
+function buildAssignments(): RoleAssignment[] {
+  return form.roleCodes.map(code => {
+    const scope = roleScopes[code] || { scopeType: 'global' as ScopeType, scopeId: null }
+    return {
+      role_code: code,
+      scope_type: scope.scopeType,
+      scope_id: scope.scopeType === 'department' ? (scope.scopeId ?? null) : null
     }
   })
 }
 
+async function handleSubmit() {
+  if (!formRef.value || loading.value) return
+
+  const valid = await formRef.value.validate().catch(() => false)
+  if (!valid) return
+
+  // Validate department scopes before calling the API
+  const assignments = buildAssignments()
+  const missingScope = assignments.find(a => a.scope_type === 'department' && !a.scope_id)
+  if (missingScope) {
+    ElMessage.warning(`请为「${roleLabelByCode(missingScope.role_code)}」选择数据范围部门`)
+    return
+  }
+
+  loading.value = true
+  try {
+    let userId = currentId.value
+    if (dialogMode.value === 'create') {
+      const created = await userStore.createUser({
+        username: form.username,
+        email: form.email,
+        full_name: form.full_name,
+        password: form.password,
+        is_superuser: form.is_superuser
+      })
+      userId = created?.id ?? null
+      ElMessage.success('创建成功')
+    } else {
+      await userStore.updateUser(currentId.value!, {
+        email: form.email,
+        full_name: form.full_name,
+        is_superuser: form.is_superuser
+      })
+      userId = currentId.value
+      ElMessage.success('保存成功')
+    }
+
+    // Role assignments are a separate endpoint: PUT /users/{id}/roles {assignments}
+    if (userId !== null && has('users:write')) {
+      await rolesApi.setUserRoles(userId, assignments)
+      await userStore.fetchUsers()
+    }
+    dialogVisible.value = false
+  } catch {
+    // Toast handled by the request interceptor (409 conflicts show the server detail)
+  } finally {
+    loading.value = false
+  }
+}
+
 async function handleChangePassword() {
+  if (passwordSaving.value) return
   if (!newPassword.value || newPassword.value.length < 6) {
     ElMessage.error('密码长度至少6位')
     return
   }
+  passwordSaving.value = true
   try {
     // Admin can change password without old password
     await usersApi.changePassword(passwordUserId.value!, undefined, newPassword.value)
     ElMessage.success('密码修改成功')
     passwordDialogVisible.value = false
-  } catch (error) {
-    // Error handled by interceptor
+  } catch {
+    // Toast handled by the request interceptor
+  } finally {
+    passwordSaving.value = false
   }
 }
 
 async function handleResetPassword(row: User) {
+  if (resettingId.value !== null) return
   try {
-    const confirmed = await ElMessageBox.confirm(
+    await ElMessageBox.confirm(
       `确定要重置用户「${row.username}」的密码吗？重置后将生成新的临时密码。`,
       '重置密码',
       { confirmButtonText: '确定重置', cancelButtonText: '取消', type: 'warning' }
     )
+  } catch {
+    return // user cancelled
+  }
+  resettingId.value = row.id
+  try {
     resetPasswordUsername.value = row.username
     tempPassword.value = ''
     resetPasswordDialogVisible.value = true
     const res = await usersApi.resetPassword(row.id)
-    tempPassword.value = res.data.temp_password
-  } catch (error) {
-    // User cancelled or error
+    // Response keys are camelCased by the interceptor: temp_password -> tempPassword
+    tempPassword.value = res.data.tempPassword || ''
+  } catch {
+    resetPasswordDialogVisible.value = false
+    // Toast handled by the request interceptor
+  } finally {
+    resettingId.value = null
   }
 }
 
@@ -360,22 +610,29 @@ async function copyTempPassword() {
 }
 
 async function handleDelete(id: number) {
+  if (deletingId.value !== null) return
   try {
     await ElMessageBox.confirm('确定要删除该用户吗？', '提示', {
       confirmButtonText: '确定',
       cancelButtonText: '取消',
       type: 'warning'
     })
+  } catch {
+    return // user cancelled
+  }
+  deletingId.value = id
+  try {
     await userStore.deleteUser(id)
     ElMessage.success('删除成功')
-  } catch (error: any) {
-    if (error !== 'cancel') {
-      ElMessage.error('删除失败')
-    }
+  } catch {
+    // Toast handled by the request interceptor (409 shows the server detail)
+  } finally {
+    deletingId.value = null
   }
 }
 
 async function handleToggleStatus(row: User) {
+  if (togglingId.value !== null) return
   const action = row.isActive ? '禁用' : '启用'
   try {
     await ElMessageBox.confirm(`确定要${action}该用户吗？`, '提示', {
@@ -383,13 +640,18 @@ async function handleToggleStatus(row: User) {
       cancelButtonText: '取消',
       type: 'warning'
     })
+  } catch {
+    return // user cancelled
+  }
+  togglingId.value = row.id
+  try {
     await usersApi.toggleStatus(row.id)
     ElMessage.success(`${action}成功`)
     await userStore.fetchUsers()
-  } catch (error: any) {
-    if (error !== 'cancel') {
-      ElMessage.error(`${action}失败`)
-    }
+  } catch {
+    // Toast handled by the request interceptor
+  } finally {
+    togglingId.value = null
   }
 }
 
@@ -410,7 +672,9 @@ async function handlePageChange(page: number) {
 }
 
 onMounted(() => {
-  userStore.fetchUsers()
+  userStore.fetchUsers().catch(() => {})
+  // Preload roles so the 角色 column can show labels instead of raw codes
+  loadRoles()
 })
 </script>
 

@@ -63,7 +63,7 @@
           </div>
         </div>
       </el-col>
-      <el-col :xs="12" :sm="8" :md="4">
+      <el-col v-if="canViewReminders" :xs="12" :sm="8" :md="4">
         <div class="stat-card" @click="showReminderDialog = true">
           <div class="stat-card__icon stat-card__icon--danger"><el-icon><Clock /></el-icon></div>
           <div class="stat-card__body">
@@ -73,7 +73,7 @@
           <div class="stat-card__arrow"><el-icon><ArrowRight /></el-icon></div>
         </div>
       </el-col>
-      <el-col :xs="12" :sm="8" :md="4">
+      <el-col v-if="canViewReminders" :xs="12" :sm="8" :md="4">
         <div class="stat-card" @click="showReminderDialog = true">
           <div class="stat-card__icon stat-card__icon--warning2"><el-icon><Warning /></el-icon></div>
           <div class="stat-card__body">
@@ -85,7 +85,7 @@
       </el-col>
     </el-row>
 
-    <el-row :gutter="12" class="depreciation-row anim-stagger" style="animation-delay: 0.1s">
+    <el-row v-if="canViewDepreciation" :gutter="12" class="depreciation-row anim-stagger" style="animation-delay: 0.1s">
       <el-col :xs="12" :sm="6">
         <div class="mini-card">
           <div class="mini-card__label">总原值</div>
@@ -113,7 +113,7 @@
     </el-row>
 
     <!-- Reminder Dialog -->
-    <el-dialog v-model="showReminderDialog" title="⚠️ 维保提醒" width="700px">
+    <el-dialog v-if="canViewReminders" v-model="showReminderDialog" title="⚠️ 维保提醒" width="min(92vw, 700px)">
       <el-tabs>
         <el-tab-pane label="即将到期">
           <el-empty v-if="warrantyExpiring.length === 0" description="暂无即将到期的资产" />
@@ -262,27 +262,27 @@
           <div class="panel__header"><span class="panel__title">⚡ 快捷操作</span></div>
           <div class="panel__body">
             <div class="quick-actions">
-              <div class="quick-action" @click="$router.push('/assets/create')">
+              <div v-if="has('assets:write')" class="quick-action" role="button" tabindex="0" @click="$router.push('/assets/create')" @keydown.enter.prevent="$router.push('/assets/create')">
                 <div class="quick-action__icon quick-action__icon--primary"><el-icon><Plus /></el-icon></div>
                 <span class="quick-action__label">添加资产</span>
               </div>
-              <div class="quick-action" @click="$router.push('/purchases')">
+              <div v-if="has('purchases:read')" class="quick-action" role="button" tabindex="0" @click="$router.push('/purchases')" @keydown.enter.prevent="$router.push('/purchases')">
                 <div class="quick-action__icon quick-action__icon--warning"><el-icon><ShoppingCart /></el-icon></div>
                 <span class="quick-action__label">采购申请</span>
               </div>
-              <div class="quick-action" @click="$router.push('/categories')">
+              <div v-if="has('categories:read')" class="quick-action" role="button" tabindex="0" @click="$router.push('/categories')" @keydown.enter.prevent="$router.push('/categories')">
                 <div class="quick-action__icon quick-action__icon--info"><el-icon><Grid /></el-icon></div>
                 <span class="quick-action__label">资产分类</span>
               </div>
-              <div class="quick-action" @click="$router.push('/reports/depreciation')">
+              <div v-if="canViewDepreciation" class="quick-action" role="button" tabindex="0" @click="$router.push('/depreciation')" @keydown.enter.prevent="$router.push('/depreciation')">
                 <div class="quick-action__icon quick-action__icon--success"><el-icon><TrendCharts /></el-icon></div>
                 <span class="quick-action__label">折旧报表</span>
               </div>
-              <div class="quick-action" @click="$router.push('/asset-transfers')">
+              <div v-if="has('transfers:read')" class="quick-action" role="button" tabindex="0" @click="$router.push('/asset-transfers')" @keydown.enter.prevent="$router.push('/asset-transfers')">
                 <div class="quick-action__icon quick-action__icon--purple"><el-icon><RefreshRight /></el-icon></div>
                 <span class="quick-action__label">资产转移</span>
               </div>
-              <div class="quick-action" @click="$router.push('/settings')">
+              <div v-if="has('settings:read')" class="quick-action" role="button" tabindex="0" @click="$router.push('/settings')" @keydown.enter.prevent="$router.push('/settings')">
                 <div class="quick-action__icon quick-action__icon--muted"><el-icon><Setting /></el-icon></div>
                 <span class="quick-action__label">系统设置</span>
               </div>
@@ -302,9 +302,15 @@ import { remindersApi } from '@/api/reminders'
 import { depreciationApi } from '@/api/depreciation'
 import type { DashboardStats } from '@/types'
 import { useAssetStore } from '@/stores/assets'
+import { usePermissions } from '@/composables/usePermissions'
 import dayjs from 'dayjs'
 
 const assetStore = useAssetStore()
+const { has, hasAny } = usePermissions()
+
+// Reminders and depreciation are permission-gated endpoints — never fire them blindly
+const canViewReminders = computed(() => hasAny(['maintenance:read', 'assets:read']))
+const canViewDepreciation = computed(() => has('depreciation:read'))
 const settings = ref({ systemName: 'IT 资产管理系统', logoUrl: '', faviconUrl: '', announcement: '', announcement_enabled: false })
 const stats = ref<DashboardStats & { todayIn?: number; todayOut?: number }>({
   totalAssets: 0, totalCategories: 0, totalSuppliers: 0, totalDepartments: 0,
@@ -359,8 +365,9 @@ const statusCardItems = computed<StatusCardItem[]>(() => {
   return statusOrder.map(key => { const count = (stats.value.assetsByStatus as any)?.[key] || 0; return { key, label: statusLabelMap[key] || key, color: statusColorMap[key] || '#909399', count, pct: total ? Math.round((count / total) * 100) : 0 } })
 })
 const overallUsagePct = computed(() => { const total = stats.value.totalAssets || 0; if (!total) return 0; return Math.round(((stats.value.assetsByStatus as any)?.inUse || 0) / total * 100) })
-async function fetchStats() { try { const r = await dashboardApi.getStats(); stats.value = r.data } catch (e) { console.error(e) } }
+async function fetchStats() { try { const r = await dashboardApi.getStats(); stats.value = r.data } catch (e) { /* toast handled by interceptor */ } }
 async function fetchReminders() {
+  if (!canViewReminders.value) return
   try {
     const [summary, warranty, maintenance] = await Promise.all([
       remindersApi.getSummary(),
@@ -368,12 +375,15 @@ async function fetchReminders() {
       remindersApi.getMaintenanceDue(30)
     ])
     reminderStats.value = summary.data
-    warrantyExpiring.value = warranty.data.items
-    maintenanceDue.value = maintenance.data.items
-  } catch (e) { console.error(e) }
+    warrantyExpiring.value = warranty.data.items || []
+    maintenanceDue.value = maintenance.data.items || []
+  } catch {
+    // Toast handled by the request interceptor
+  }
 }
 
 async function fetchDepreciation() {
+  if (!canViewDepreciation.value) return
   try {
     const r = await depreciationApi.list({ page: 1, page_size: 1 })
     if (r.data?.summary) {
@@ -385,9 +395,26 @@ async function fetchDepreciation() {
         totalDepreciationRate: Number(s.totalDepreciationRate).toFixed(1)
       }
     }
-  } catch (e) { console.error(e) }
+  } catch {
+    // Toast handled by the request interceptor
+  }
 }
-async function fetchSettings() { try { const r = await settingsApi.get(); if (r.data) { const d = r.data as any; settings.value.systemName = d.systemName || d.siteTitle || 'IT 资产管理系统'; settings.value.logoUrl = d.logoUrl || ''; settings.value.faviconUrl = d.faviconUrl || ''; settings.value.announcement = d.announcement || ''; settings.value.announcement_enabled = d.announcementEnabled ?? false } } catch (e) { console.error(e) } }
+async function fetchSettings() {
+  try {
+    // Public branding endpoint — works for every role (full /settings needs settings:read)
+    const r = await settingsApi.getPublic()
+    if (r.data) {
+      const d = r.data as any
+      settings.value.systemName = d.systemName || d.siteTitle || d.siteName || 'IT 资产管理系统'
+      settings.value.logoUrl = d.logoUrl || ''
+      settings.value.faviconUrl = d.faviconUrl || ''
+      settings.value.announcement = d.announcement || ''
+      settings.value.announcement_enabled = d.announcementEnabled ?? false
+    }
+  } catch {
+    // Error toast handled by the request interceptor
+  }
+}
 onMounted(async () => {
   await Promise.all([
     fetchStats().catch(() => {}),

@@ -27,7 +27,7 @@
           <el-option label="审批通过" value="APPROVE" />
           <el-option label="审批拒绝" value="REJECT" />
         </el-select>
-        <el-input v-model="filterParams.actor_name" placeholder="操作人" clearable style="width: 140px" @change="fetchLogs" />
+        <el-input v-model="actorIdInput" placeholder="操作人ID" clearable style="width: 120px" @change="onActorIdChange" @keyup.enter="onActorIdChange" />
         <el-date-picker
           v-model="dateRange"
           type="daterange"
@@ -43,8 +43,14 @@
         <el-button type="primary" @click="fetchLogs">查询</el-button>
       </div>
 
+      <!-- Load failure: keep a retry path instead of a blank table -->
+      <el-empty v-if="loadError && !loading" description="加载审计日志失败">
+        <el-button type="primary" @click="fetchLogs">重试</el-button>
+      </el-empty>
+
       <!-- Table -->
       <el-table
+        v-else
         v-loading="loading"
         :data="logs"
         style="width: 100%"
@@ -99,7 +105,7 @@
       </el-table>
 
       <!-- Empty state -->
-      <el-empty v-if="!loading && logs.length === 0" description="暂无审计日志" />
+      <el-empty v-if="!loadError && !loading && logs.length === 0" description="暂无审计日志" />
 
       <!-- Pagination -->
       <div class="pagination-wrapper">
@@ -122,14 +128,17 @@ import dayjs from 'dayjs'
 
 const activeTab = ref('all')
 const loading = ref(false)
+const loadError = ref(false)
 const logs = ref<AuditLogItem[]>([])
 const total = ref(0)
 const expandedIds = ref<number[]>([])
 const dateRange = ref<string[]>([])
+const actorIdInput = ref('')
 
+// The backend filter is actor_id (number), not actor_name
 const filterParams = reactive({
   action: '',
-  actor_name: '',
+  actor_id: undefined as number | undefined,
   biz_type: '',
   start_date: '',
   end_date: '',
@@ -180,17 +189,31 @@ function onExpandChange(row: AuditLogItem) {
   }
 }
 
+function onActorIdChange() {
+  const raw = actorIdInput.value.trim()
+  const parsed = Number(raw)
+  filterParams.actor_id = raw !== '' && Number.isInteger(parsed) && parsed > 0 ? parsed : undefined
+  filterParams.page = 1
+  fetchLogs()
+}
+
 async function fetchLogs() {
   loading.value = true
+  loadError.value = false
   try {
     const params: Record<string, any> = { ...filterParams }
-    // remove empty strings
+    // remove empty values
     Object.keys(params).forEach(k => {
-      if (params[k] === '') delete params[k]
+      if (params[k] === '' || params[k] === undefined || params[k] === null) delete params[k]
     })
     const res = await auditApi.list(params)
-    logs.value = res.data.items
-    total.value = res.data.total
+    logs.value = res.data.items || []
+    total.value = res.data.total || 0
+  } catch {
+    // Toast handled by the request interceptor — keep a retry button on screen
+    loadError.value = true
+    logs.value = []
+    total.value = 0
   } finally {
     loading.value = false
   }
@@ -199,7 +222,8 @@ async function fetchLogs() {
 function resetFilters() {
   activeTab.value = 'all'
   filterParams.action = ''
-  filterParams.actor_name = ''
+  filterParams.actor_id = undefined
+  actorIdInput.value = ''
   filterParams.biz_type = ''
   filterParams.start_date = ''
   filterParams.end_date = ''

@@ -21,10 +21,14 @@ export const authApi = {
     return request.post('/auth/logout')
   },
 
+  /**
+   * POST /auth/change-password (JSON body).
+   * oldPassword may be omitted only while password_change_required is true.
+   * The response carries a rotated access token that must be stored to keep the session.
+   */
   changePassword(oldPassword: string | undefined, newPassword: string) {
-    return request.post('/auth/change-password', {
-      old_password: oldPassword,
-      new_password: newPassword
-    })
+    const payload: Record<string, string> = { new_password: newPassword }
+    if (oldPassword) payload.old_password = oldPassword
+    return request.post<Token>('/auth/change-password', payload)
   }
 }

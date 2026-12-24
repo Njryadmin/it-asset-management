@@ -30,7 +30,12 @@ export const usePurchaseStore = defineStore('purchases', () => {
 
   async function fetchPending() {
     const response = await purchasesApi.getPending()
-    pendingRequests.value = response.data
+    const data = response.data
+    if (Array.isArray(data)) {
+      pendingRequests.value = data
+    } else {
+      pendingRequests.value = data?.items || []
+    }
   }
 
   async function fetchSuppliers() {
@@ -53,18 +58,6 @@ export const usePurchaseStore = defineStore('purchases', () => {
   async function submit(id: number) {
     await purchasesApi.submit(id)
     await fetchRequests()
-  }
-
-  async function approve(id: number, comment?: string) {
-    await purchasesApi.approve(id, comment)
-    await fetchRequests()
-    await fetchPending()
-  }
-
-  async function reject(id: number, comment?: string) {
-    await purchasesApi.reject(id, comment)
-    await fetchRequests()
-    await fetchPending()
   }
 
   async function markPurchased(id: number, actual_price?: number) {
@@ -95,8 +88,6 @@ export const usePurchaseStore = defineStore('purchases', () => {
     create,
     update,
     submit,
-    approve,
-    reject,
     markPurchased,
     remove,
     setParams

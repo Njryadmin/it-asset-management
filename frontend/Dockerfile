@@ -3,8 +3,10 @@ FROM node:20-alpine AS builder
 
 WORKDIR /app
 
-COPY package*.json ./
-RUN npm install
+# The lock file is committed, so installs are reproducible and fail loudly when
+# package.json and package-lock.json disagree.
+COPY package.json package-lock.json ./
+RUN npm ci --no-audit --no-fund
 
 COPY . .
 RUN npm run build
@@ -12,13 +14,11 @@ RUN npm run build
 # Production stage
 FROM nginx:alpine
 
-# Install perl for template processing
+# perl is used by the entrypoint to resolve {{#VAR}} conditional blocks
 RUN apk add --no-cache perl
 
-# Copy built files
 COPY --from=builder /app/dist /usr/share/nginx/html
 
-# Copy nginx template and entrypoint script
 COPY docker/nginx.conf /etc/nginx/nginx.conf.template
 COPY docker/docker-entrypoint.sh /docker-entrypoint.sh
 RUN chmod +x /docker-entrypoint.sh

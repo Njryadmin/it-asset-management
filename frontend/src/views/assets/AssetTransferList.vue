@@ -82,7 +82,6 @@
 
 <script setup lang="ts">
 import { ref, reactive, onMounted } from 'vue'
-import { ElMessage } from 'element-plus'
 import { assetTransfersApi, type AssetTransferLogItem } from '@/api/assetTransfers'
 
 const loading = ref(false)
@@ -130,11 +129,12 @@ async function fetchData() {
       page_size: pagination.pageSize,
       keyword: filters.keyword || undefined
     }
+    // Backend list endpoints return { total, items } — use the server total so page 2+ is reachable
     const res = await assetTransfersApi.list(params)
-    transfers.value = res.data
-    pagination.total = res.data?.length || 0
-  } catch (error: any) {
-    ElMessage.error('获取转移记录失败')
+    transfers.value = res.data.items || []
+    pagination.total = res.data.total || 0
+  } catch {
+    // Toast handled by the request interceptor; keep the current page data on screen
   } finally {
     loading.value = false
   }

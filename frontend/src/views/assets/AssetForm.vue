@@ -53,7 +53,7 @@
             type="date"
             placeholder="选择日期"
             format="YYYY-MM-DD"
-            value-format="YYYY-MM-DDTHH:mm:ss"
+            value-format="YYYY-MM-DD"
           />
         </el-form-item>
         <el-form-item label="购买价格" prop="purchase_price">
@@ -65,7 +65,7 @@
             type="date"
             placeholder="选择日期"
             format="YYYY-MM-DD"
-            value-format="YYYY-MM-DDTHH:mm:ss"
+            value-format="YYYY-MM-DD"
           />
         </el-form-item>
         <el-form-item label="备注" prop="description">
@@ -195,28 +195,58 @@ const flatDepartments = computed(() => {
   return result
 })
 
+/** Plain YYYY-MM-DD, or undefined — a datetime string is rejected by the backend date field */
+function toPlainDate(value?: string | null): string | undefined {
+  if (!value) return undefined
+  return String(value).slice(0, 10)
+}
+
+function buildPayload() {
+  return {
+    name: form.name,
+    asset_code: form.asset_code,
+    serial_number: form.serial_number || undefined,
+    category_id: form.category_id,
+    supplier_id: form.supplier_id,
+    department_id: form.department_id,
+    status: form.status,
+    purchase_date: toPlainDate(form.purchase_date),
+    purchase_price: form.purchase_price,
+    warranty_expire_date: toPlainDate(form.warranty_expire_date),
+    description: form.description || undefined,
+    region: form.region || undefined,
+    brand: form.brand || undefined,
+    model: form.model || undefined,
+    location: form.location || undefined,
+    specs: form.specs || undefined,
+    // Enum fields: send undefined instead of '' so the server never 422s on an empty enum
+    importance_level: form.importance_level || undefined,
+    depreciation_years: form.depreciation_years,
+    depreciation_method: form.depreciation_method || undefined,
+    salvage_rate: form.salvage_rate
+  }
+}
+
 async function handleSubmit() {
-  if (!formRef.value) return
-  
-  await formRef.value.validate(async (valid) => {
-    if (valid) {
-      loading.value = true
-      try {
-        if (isEdit.value) {
-          await assetStore.updateAsset(assetId.value, form)
-          ElMessage.success('保存成功')
-        } else {
-          await assetStore.createAsset(form as any)
-          ElMessage.success('创建成功')
-        }
-        router.push('/assets')
-      } catch (error) {
-        // Error handled by interceptor
-      } finally {
-        loading.value = false
-      }
+  if (!formRef.value || loading.value) return
+  const valid = await formRef.value.validate().catch(() => false)
+  if (!valid) return
+  loading.value = true
+  try {
+    const payload = buildPayload()
+    if (isEdit.value) {
+      await assetStore.updateAsset(assetId.value, payload as any)
+      ElMessage.success('保存成功')
+    } else {
+      await assetStore.createAsset(payload as any)
+      ElMessage.success('创建成功')
     }
-  })
+    router.push('/assets')
+  } catch (error) {
+    // Error handled by interceptor
+  } finally {
+    loading.value = false
+  }
 }
 
 onMounted(async () => {
@@ -234,9 +264,9 @@ onMounted(async () => {
         supplier_id: data.supplierId,
         department_id: data.departmentId,
         status: data.status,
-        purchase_date: data.purchaseDate,
+        purchase_date: toPlainDate(data.purchaseDate),
         purchase_price: data.purchasePrice,
-        warranty_expire_date: data.warrantyExpireDate,
+        warranty_expire_date: toPlainDate(data.warrantyExpireDate),
         description: data.description,
         region: data.region || '',
         brand: data.brand || '',
@@ -250,8 +280,8 @@ onMounted(async () => {
       })
     }
   } catch (error) {
+    // Toast handled by the request interceptor
     if (isEdit.value) {
-      ElMessage.error('加载资产数据失败')
       router.push('/assets')
     }
   } finally {

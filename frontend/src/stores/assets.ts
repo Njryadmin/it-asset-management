@@ -36,14 +36,15 @@ export const useAssetStore = defineStore('assets', () => {
   }
 
   async function fetchOptions() {
-    const [catRes, supRes, deptRes] = await Promise.all([
+    // allSettled: a 403 on one lookup must not blank the other dropdowns
+    const [catRes, supRes, deptRes] = await Promise.allSettled([
       categoriesApi.getTree(),
       suppliersApi.list({ page_size: 100 }),
       departmentsApi.getTree()
     ])
-    categories.value = catRes.data
-    suppliers.value = supRes.data.items
-    departments.value = deptRes.data
+    categories.value = catRes.status === 'fulfilled' ? catRes.value.data || [] : []
+    suppliers.value = supRes.status === 'fulfilled' ? supRes.value.data.items || [] : []
+    departments.value = deptRes.status === 'fulfilled' ? deptRes.value.data || [] : []
   }
 
   async function createAsset(data: AssetForm) {

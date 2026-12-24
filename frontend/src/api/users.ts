@@ -49,7 +49,8 @@ export const usersApi = {
     return request.post(`/users/${id}/toggle-status`)
   },
 
+  /** Response is camelCased by the interceptor: temp_password -> tempPassword */
   resetPassword(id: number) {
-    return request.post<{ temp_password: string; message: string }>(`/users/${id}/reset-password`)
+    return request.post<{ tempPassword: string; message: string }>(`/users/${id}/reset-password`)
   }
 }

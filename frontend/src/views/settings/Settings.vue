@@ -65,8 +65,8 @@
                     <span>点击上传</span>
                   </div>
                 </div>
-                <div class="brand-upload-hint">建议 200×60px，支持 PNG/JPG/SVG</div>
-                <input ref="logoInputRef" type="file" accept="image/*" style="display:none" @change="onLogoFileChange" />
+                <div class="brand-upload-hint">建议 200×60px，支持 PNG/JPG/SVG，最大 {{ formatByteSize(IMAGE_MAX_SIZE) }}</div>
+                <input ref="logoInputRef" type="file" :accept="IMAGE_ACCEPT" style="display:none" @change="onLogoFileChange" />
               </div>
               <div class="brand-upload-item">
                 <div class="brand-upload-label">浏览器图标</div>
@@ -77,8 +77,8 @@
                     <span>上传</span>
                   </div>
                 </div>
-                <div class="brand-upload-hint">建议 32×32px</div>
-                <input ref="faviconInputRef" type="file" accept="image/*" style="display:none" @change="onFaviconFileChange" />
+                <div class="brand-upload-hint">建议 32×32px，最大 {{ formatByteSize(IMAGE_MAX_SIZE) }}</div>
+                <input ref="faviconInputRef" type="file" :accept="IMAGE_ACCEPT" style="display:none" @change="onFaviconFileChange" />
               </div>
             </div>
           </el-card>
@@ -114,7 +114,7 @@
 
           <div class="form-actions">
             <el-button @click="fetchSettings">重置</el-button>
-            <el-button type="primary" :loading="savingSite" @click="saveSiteInfo">保存更改</el-button>
+            <el-button v-if="canWrite" type="primary" :loading="savingSite" @click="saveSiteInfo">保存更改</el-button>
           </div>
         </div>
       </el-tab-pane>
@@ -219,7 +219,7 @@
             </el-form>
             <div class="form-actions">
               <el-button @click="fetchSettings">重置</el-button>
-              <el-button type="primary" :loading="savingBasic" @click="saveBasic">保存更改</el-button>
+              <el-button v-if="canWrite" type="primary" :loading="savingBasic" @click="saveBasic">保存更改</el-button>
             </div>
           </el-card>
         </div>
@@ -251,7 +251,7 @@
             </el-form>
             <div class="form-actions">
               <el-button @click="fetchSettings">重置</el-button>
-              <el-button type="primary" :loading="savingAnnouncement" @click="saveAnnouncement">保存更改</el-button>
+              <el-button v-if="canWrite" type="primary" :loading="savingAnnouncement" @click="saveAnnouncement">保存更改</el-button>
             </div>
           </el-card>
         </div>
@@ -322,7 +322,8 @@
 
 import { ref, reactive, computed, onMounted } from 'vue'
 import { settingsApi } from '@/api/settings'
-import { useAuthStore } from '@/stores/auth'
+import { usePermissions } from '@/composables/usePermissions'
+import { IMAGE_ACCEPT, IMAGE_MAX_SIZE, IMAGE_EXTS, formatByteSize, validateUploadFile } from '@/utils/upload'
 import { ElMessage } from 'element-plus'
 import {
   Check, Plus, Picture, RefreshRight, Setting, Brush, Bell,
@@ -330,8 +331,9 @@ import {
 } from '@element-plus/icons-vue'
 
 // ── Theme definitions ──
-const authStore = useAuthStore()
-const isAdmin = computed(() => authStore.user?.isSuperuser === true)
+const { has } = usePermissions()
+// Saving requires settings:write; the page itself only needs settings:read
+const canWrite = computed(() => has('settings:write'))
 
 const themeList: Record<string, any> = {
   default: {
@@ -414,53 +416,83 @@ const assetCodeExample = computed(() => {
 })
 
 // ── Logo / Favicon upload ──
+const uploadingImage = ref(false)
+
 function triggerLogoUpload() {
+  if (!canWrite.value || uploadingImage.value) return
   logoInputRef.value?.click()
 }
 
 function triggerFaviconUpload() {
+  if (!canWrite.value || uploadingImage.value) return
   faviconInputRef.value?.click()
 }
 
 function onLogoFileChange(e: Event) {
-  const file = (e.target as HTMLInputElement).files?.[0]
+  const input = e.target as HTMLInputElement
+  const file = input.files?.[0]
   if (!file) return
+  const error = validateUploadFile(file, IMAGE_EXTS, IMAGE_MAX_SIZE, 'PNG/JPG/SVG/WEBP/ICO')
+  if (error) {
+    ElMessage.error(error)
+    input.value = ''
+    return
+  }
   const reader = new FileReader()
   reader.onload = (ev) => {
     tempLogoUrl.value = ev.target?.result as string
   }
   reader.readAsDataURL(file)
   uploadLogo(file)
+  input.value = ''
 }
 
 function onFaviconFileChange(e: Event) {
-  const file = (e.target as HTMLInputElement).files?.[0]
+  const input = e.target as HTMLInputElement
+  const file = input.files?.[0]
   if (!file) return
+  const error = validateUploadFile(file, IMAGE_EXTS, IMAGE_MAX_SIZE, 'PNG/JPG/SVG/WEBP/ICO')
+  if (error) {
+    ElMessage.error(error)
+    input.value = ''
+    return
+  }
   const reader = new FileReader()
   reader.onload = (ev) => {
     tempFaviconUrl.value = ev.target?.result as string
   }
   reader.readAsDataURL(file)
   uploadFavicon(file)
+  input.value = ''
 }
 
 async function uploadLogo(file: File) {
+  if (uploadingImage.value) return
+  uploadingImage.value = true
   try {
     const res = await settingsApi.uploadLogo(file)
     form.logo_url = res.data.url
     ElMessage.success('LOGO 上传成功')
   } catch {
-    ElMessage.error('LOGO 上传失败')
+    // Error toast handled by the request interceptor
+    tempLogoUrl.value = form.logo_url
+  } finally {
+    uploadingImage.value = false
   }
 }
 
 async function uploadFavicon(file: File) {
+  if (uploadingImage.value) return
+  uploadingImage.value = true
   try {
     const res = await settingsApi.uploadFavicon(file)
     form.favicon_url = res.data.url
     ElMessage.success('图标上传成功')
   } catch {
-    ElMessage.error('图标上传失败')
+    // Error toast handled by the request interceptor
+    tempFaviconUrl.value = form.favicon_url
+  } finally {
+    uploadingImage.value = false
   }
 }
 
@@ -484,12 +516,13 @@ async function fetchSettings() {
     tempLogoUrl.value = d.logoUrl || ''
     tempFaviconUrl.value = d.faviconUrl || ''
   } catch {
-    ElMessage.error('获取设置失败')
+    // Error toast handled by the request interceptor
   }
 }
 
 // ── Save handlers ──
 async function saveSiteInfo() {
+  if (savingSite.value) return
   savingSite.value = true
   try {
     await settingsApi.update({
@@ -510,6 +543,7 @@ async function saveSiteInfo() {
 }
 
 async function saveBasic() {
+  if (savingBasic.value) return
   savingBasic.value = true
   try {
     await settingsApi.update({
@@ -538,6 +572,7 @@ function cancelBasic() {
 }
 
 async function saveAnnouncement() {
+  if (savingAnnouncement.value) return
   savingAnnouncement.value = true
   try {
     await settingsApi.update({

@@ -6,13 +6,20 @@
         <el-icon><ArrowLeft /></el-icon>
         返回
       </el-button>
-      <el-button type="primary" @click="isEditing = !isEditing">
+      <el-button v-if="has('assets:write')" type="primary" @click="isEditing = !isEditing">
         <el-icon><Edit /></el-icon>
         {{ isEditing ? '取消编辑' : '编辑' }}
       </el-button>
     </div>
 
-    <div v-loading="loading" class="detail-layout anim-fade-in-up">
+    <!-- Load failure: keep a retry path instead of a blank page -->
+    <el-card v-if="loadError" class="info-card">
+      <el-empty description="加载资产信息失败">
+        <el-button type="primary" @click="retryLoad">重试</el-button>
+      </el-empty>
+    </el-card>
+
+    <div v-else v-loading="loading" class="detail-layout anim-fade-in-up">
       <!-- Left: Asset Info -->
       <div class="detail-left">
         <el-card class="info-card">
@@ -141,8 +148,8 @@
               <el-input v-model="form.description" type="textarea" :rows="3" />
             </el-form-item>
             <el-form-item>
-              <el-button type="primary" :loading="saving" @click="saveAsset">保存</el-button>
-              <el-button @click="isEditing = false">取消</el-button>
+              <el-button type="primary" :loading="saving" :disabled="saving" @click="saveAsset">保存</el-button>
+              <el-button :disabled="saving" @click="isEditing = false">取消</el-button>
             </el-form-item>
           </el-form>
         </el-card>
@@ -155,20 +162,20 @@
             <el-tab-pane label="基本信息" name="info" />
             <el-tab-pane label="维保记录" name="maintenance">
               <div class="tab-toolbar">
-                <el-button type="primary" size="small" @click="openMaintenanceDialog()">
+                <el-button v-if="has('maintenance:write')" type="primary" size="small" @click="openMaintenanceDialog()">
                   <el-icon><Plus /></el-icon>
                   新增维保记录
                 </el-button>
               </div>
               <el-table :data="maintenanceLogs" v-loading="maintenanceLoading" style="width: 100%" size="small">
-                <el-table-column prop="maintenance_date" label="维保日期" width="120">
+                <el-table-column prop="maintenanceDate" label="维保日期" width="120">
                   <template #default="{ row }">
-                    {{ row.maintenance_date ? dayjs(row.maintenance_date).format('YYYY-MM-DD') : '-' }}
+                    {{ row.maintenanceDate ? dayjs(row.maintenanceDate).format('YYYY-MM-DD') : '-' }}
                   </template>
                 </el-table-column>
-                <el-table-column prop="maintenance_type" label="类型" width="100">
+                <el-table-column prop="maintenanceType" label="类型" width="100">
                   <template #default="{ row }">
-                    {{ maintenanceTypeLabel(row.maintenance_type) }}
+                    {{ maintenanceTypeLabel(row.maintenanceType) }}
                   </template>
                 </el-table-column>
                 <el-table-column prop="vendor" label="供应商" show-overflow-tooltip />
@@ -178,7 +185,7 @@
                   </template>
                 </el-table-column>
                 <el-table-column prop="description" label="备注" show-overflow-tooltip />
-                <el-table-column label="操作" min-width="120" fixed="right">
+                <el-table-column v-if="has('maintenance:write')" label="操作" min-width="120" fixed="right">
                   <template #default="{ row }">
                     <div class="action-btn-group">
                       <span class="action-link" @click="openMaintenanceDialog(row)">
@@ -202,7 +209,8 @@
               </div>
             </el-tab-pane>
             <el-tab-pane label="操作日志" name="log">
-              <el-table :data="auditLogs" v-loading="auditLoading" style="width: 100%" size="small">
+              <el-empty v-if="!canViewAudit" description="无权限查看操作日志" :image-size="60" />
+              <el-table v-else :data="auditLogs" v-loading="auditLoading" style="width: 100%" size="small">
                 <el-table-column prop="createdAt" label="时间" width="160">
                   <template #default="{ row }">
                     {{ dayjs(row.createdAt).format('YYYY-MM-DD HH:mm') }}
@@ -216,7 +224,7 @@
                 <el-table-column prop="operatorName" label="操作人" width="100" />
                 <el-table-column prop="summary" label="变更摘要" show-overflow-tooltip />
               </el-table>
-              <div v-if="auditLogs.length > 0" class="pagination-wrapper">
+              <div v-if="canViewAudit && auditLogs.length > 0" class="pagination-wrapper">
                 <el-pagination
                   v-model:current-page="auditParams.page"
                   :page-size="auditParams.page_size"
@@ -229,12 +237,15 @@
             <el-tab-pane label="附件管理" name="attachments">
               <div class="tab-toolbar">
                 <el-upload
-                  :action="uploadUrl"
+                  v-if="has('assets:write')"
+                  :action="attachmentsApi.uploadUrl"
                   :data="{ asset_id: assetId }"
-                  :headers="{ Authorization: `Bearer ${token}` }"
+                  :headers="uploadHeaders"
+                  :before-upload="beforeAttachmentUpload"
                   :on-success="onUploadSuccess"
+                  :on-error="onUploadError"
                   :show-file-list="false"
-                  accept="*"
+                  :accept="ATTACHMENT_ACCEPT"
                 >
                   <el-button type="primary" size="small">
                     <el-icon><Upload /></el-icon>
@@ -243,25 +254,46 @@
                 </el-upload>
               </div>
               <el-table :data="attachments" v-loading="attachmentsLoading" style="width: 100%" size="small">
-                <el-table-column prop="file_name" label="文件名" show-overflow-tooltip />
-                <el-table-column prop="file_type" label="类型" width="100" />
-                <el-table-column prop="file_size" label="大小" width="100">
+                <el-table-column prop="fileName" label="文件名" show-overflow-tooltip />
+                <el-table-column prop="fileType" label="类型" width="100">
                   <template #default="{ row }">
-                    {{ formatFileSize(row.file_size) }}
+                    {{ row.fileType || '-' }}
                   </template>
                 </el-table-column>
-                <el-table-column prop="created_at" label="上传时间" width="160">
+                <el-table-column prop="fileSize" label="大小" width="100">
                   <template #default="{ row }">
-                    {{ dayjs(row.created_at).format('YYYY-MM-DD HH:mm') }}
+                    {{ formatFileSize(row.fileSize) }}
+                  </template>
+                </el-table-column>
+                <el-table-column prop="createdAt" label="上传时间" width="160">
+                  <template #default="{ row }">
+                    {{ row.createdAt ? dayjs(row.createdAt).format('YYYY-MM-DD HH:mm') : '-' }}
                   </template>
                 </el-table-column>
                 <el-table-column label="操作" min-width="120" fixed="right">
                   <template #default="{ row }">
                     <div class="action-btn-group">
-                      <span class="action-link" @click="downloadAttachment(row)">
+                      <span
+                        class="action-link"
+                        role="button"
+                        tabindex="0"
+                        :aria-label="`下载 ${row.fileName}`"
+                        @click="downloadAttachment(row)"
+                        @keydown.enter.prevent="downloadAttachment(row)"
+                        @keydown.space.prevent="downloadAttachment(row)"
+                      >
                         <el-icon><Download /></el-icon><span>下载</span>
                       </span>
-                      <span class="action-link action-link--danger" @click="deleteAttachment(row.id)">
+                      <span
+                        v-if="has('assets:write')"
+                        class="action-link action-link--danger"
+                        role="button"
+                        tabindex="0"
+                        :aria-label="`删除 ${row.fileName}`"
+                        @click="deleteAttachment(row.id)"
+                        @keydown.enter.prevent="deleteAttachment(row.id)"
+                        @keydown.space.prevent="deleteAttachment(row.id)"
+                      >
                         <el-icon><Delete /></el-icon><span>删除</span>
                       </span>
                     </div>
@@ -275,7 +307,7 @@
     </div>
 
     <!-- 维保记录 Dialog -->
-    <el-dialog v-model="maintenanceDialogVisible" :title="editingMaintenanceLog ? '编辑维保记录' : '新增维保记录'" width="500px">
+    <el-dialog v-model="maintenanceDialogVisible" :title="editingMaintenanceLog ? '编辑维保记录' : '新增维保记录'" width="min(92vw, 500px)">
       <el-form ref="maintenanceFormRef" :model="maintenanceForm" label-width="100px">
         <el-form-item label="维保日期" prop="maintenance_date">
           <el-date-picker v-model="maintenanceForm.maintenance_date" type="date" value-format="YYYY-MM-DD" style="width: 100%" />
@@ -301,35 +333,42 @@
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="maintenanceDialogVisible = false">取消</el-button>
-        <el-button type="primary" :loading="maintenanceSaving" @click="saveMaintenanceLog">保存</el-button>
+        <el-button :disabled="maintenanceSaving" @click="maintenanceDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="maintenanceSaving" :disabled="maintenanceSaving" @click="saveMaintenanceLog">保存</el-button>
       </template>
     </el-dialog>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, onMounted } from 'vue'
+import { ref, reactive, computed, onMounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAssetStore } from '@/stores/assets'
-import { assetsApi, maintenanceApi } from '@/api/assets'
+import { useAuthStore } from '@/stores/auth'
+import { usePermissions } from '@/composables/usePermissions'
+import { assetsApi, maintenanceApi, attachmentsApi, type AssetAttachment, type MaintenanceLog } from '@/api/assets'
 import { auditApi } from '@/api/auditApi'
 import type { Asset } from '@/types'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { saveBlob } from '@/utils/download'
+import { ATTACHMENT_ACCEPT, ATTACHMENT_EXTS, ATTACHMENT_MAX_SIZE, validateUploadFile } from '@/utils/upload'
 import dayjs from 'dayjs'
 
 const route = useRoute()
 const router = useRouter()
 const assetStore = useAssetStore()
+const authStore = useAuthStore()
+const { has } = usePermissions()
 
 const loading = ref(false)
+const loadError = ref(false)
 const saving = ref(false)
 const isEditing = ref(false)
 const activeTab = ref('info')
 const asset = ref<Asset>({} as Asset)
 const assetId = computed(() => Number(route.params.id))
-const token = localStorage.getItem('token') || ''
-const uploadUrl = '/api/v1/asset-attachments/upload'
+const canViewAudit = computed(() => has('audit:read'))
+const uploadHeaders = computed(() => ({ Authorization: `Bearer ${authStore.token || ''}` }))
 
 // Audit logs
 const auditLogs = ref<any[]>([])
@@ -338,13 +377,13 @@ const auditTotal = ref(0)
 const auditParams = reactive({ page: 1, page_size: 10 })
 
 // Maintenance logs
-const maintenanceLogs = ref<any[]>([])
+const maintenanceLogs = ref<MaintenanceLog[]>([])
 const maintenanceLoading = ref(false)
 const maintenanceTotal = ref(0)
 const maintenanceParams = reactive({ page: 1, page_size: 10 })
 const maintenanceDialogVisible = ref(false)
 const maintenanceSaving = ref(false)
-const editingMaintenanceLog = ref<any>(null)
+const editingMaintenanceLog = ref<MaintenanceLog | null>(null)
 const maintenanceFormRef = ref()
 const maintenanceForm = reactive({
   maintenance_date: '',
@@ -356,8 +395,9 @@ const maintenanceForm = reactive({
 })
 
 // Attachments
-const attachments = ref<any[]>([])
+const attachments = ref<AssetAttachment[]>([])
 const attachmentsLoading = ref(false)
+const attachmentBusyId = ref<number | null>(null)
 
 const form = reactive({
   asset_code: '',
@@ -466,16 +506,21 @@ function populateForm(a: Asset) {
 
 async function fetchAsset() {
   loading.value = true
+  loadError.value = false
   try {
     const res = await assetsApi.get(assetId.value)
     asset.value = res.data
     populateForm(res.data)
+  } catch {
+    // Toast handled by the request interceptor — keep a retry path on screen
+    loadError.value = true
   } finally {
     loading.value = false
   }
 }
 
 async function fetchAuditLogs() {
+  if (!canViewAudit.value) return
   auditLoading.value = true
   try {
     const res = await auditApi.list({
@@ -483,10 +528,12 @@ async function fetchAuditLogs() {
       page: auditParams.page,
       page_size: auditParams.page_size
     })
-    auditLogs.value = res.data.items.filter((l: any) => l.resourceId === assetId.value)
-    auditTotal.value = res.data.total
+    // Backend field is biz_id (converted to bizId by the response interceptor)
+    const matched = (res.data.items || []).filter((l: any) => l.bizId === assetId.value)
+    auditLogs.value = matched
+    auditTotal.value = matched.length
   } catch {
-    // ignore
+    // handled by interceptor
   } finally {
     auditLoading.value = false
   }
@@ -500,10 +547,10 @@ async function fetchMaintenanceLogs() {
       page: maintenanceParams.page,
       page_size: maintenanceParams.page_size
     })
-    maintenanceLogs.value = res.data.items
-    maintenanceTotal.value = res.data.total
+    maintenanceLogs.value = res.data.items || []
+    maintenanceTotal.value = res.data.total || 0
   } catch {
-    // ignore
+    // handled by interceptor
   } finally {
     maintenanceLoading.value = false
   }
@@ -512,24 +559,24 @@ async function fetchMaintenanceLogs() {
 async function fetchAttachments() {
   attachmentsLoading.value = true
   try {
-    const res = await fetch(`/api/v1/asset-attachments?asset_id=${assetId.value}`)
-    const data = await res.json()
-    attachments.value = data.items || []
+    // Routed through the shared axios instance so the Authorization header is sent
+    const res = await attachmentsApi.list(assetId.value)
+    attachments.value = res.data.items || []
   } catch {
-    // ignore
+    // handled by interceptor
   } finally {
     attachmentsLoading.value = false
   }
 }
 
-function openMaintenanceDialog(row?: any) {
+function openMaintenanceDialog(row?: MaintenanceLog) {
   if (row) {
     editingMaintenanceLog.value = row
-    maintenanceForm.maintenance_date = row.maintenance_date || ''
-    maintenanceForm.maintenance_type = row.maintenance_type || ''
+    maintenanceForm.maintenance_date = row.maintenanceDate || ''
+    maintenanceForm.maintenance_type = row.maintenanceType || ''
     maintenanceForm.vendor = row.vendor || ''
     maintenanceForm.cost = row.cost != null ? Number(row.cost) : undefined
-    maintenanceForm.next_maintenance_date = row.next_maintenance_date || ''
+    maintenanceForm.next_maintenance_date = row.nextMaintenanceDate || ''
     maintenanceForm.description = row.description || ''
   } else {
     editingMaintenanceLog.value = null
@@ -544,6 +591,11 @@ function openMaintenanceDialog(row?: any) {
 }
 
 async function saveMaintenanceLog() {
+  if (maintenanceSaving.value) return
+  if (!maintenanceForm.maintenance_date || !maintenanceForm.maintenance_type) {
+    ElMessage.warning('请填写维保日期和维保类型')
+    return
+  }
   maintenanceSaving.value = true
   try {
     const payload = {
@@ -565,21 +617,38 @@ async function saveMaintenanceLog() {
     maintenanceDialogVisible.value = false
     await fetchMaintenanceLogs()
   } catch {
-    ElMessage.error('保存失败')
+    // Toast handled by the request interceptor
   } finally {
     maintenanceSaving.value = false
   }
 }
 
 async function deleteMaintenanceLog(id: number) {
+  if (attachmentBusyId.value === id) return
   try {
     await ElMessageBox.confirm('确定删除该维保记录？', '提示', { type: 'warning' })
+  } catch {
+    return // user cancelled
+  }
+  attachmentBusyId.value = id
+  try {
     await maintenanceApi.delete(id)
     ElMessage.success('删除成功')
     await fetchMaintenanceLogs()
   } catch {
-    // user cancelled or error
+    // Toast handled by the request interceptor
+  } finally {
+    attachmentBusyId.value = null
   }
+}
+
+function beforeAttachmentUpload(file: File) {
+  const error = validateUploadFile(file, ATTACHMENT_EXTS, ATTACHMENT_MAX_SIZE, 'PDF/Office/图片/压缩包')
+  if (error) {
+    ElMessage.error(error)
+    return false
+  }
+  return true
 }
 
 function onUploadSuccess() {
@@ -587,22 +656,46 @@ function onUploadSuccess() {
   fetchAttachments()
 }
 
-async function downloadAttachment(row: any) {
-  window.open(`/api/v1/asset-attachments/${row.id}/download`, '_blank')
+function onUploadError() {
+  ElMessage.error('上传失败，请稍后重试')
+}
+
+async function downloadAttachment(row: AssetAttachment) {
+  if (attachmentBusyId.value === row.id) return
+  attachmentBusyId.value = row.id
+  try {
+    // Authenticated download through the shared axios instance (blob)
+    const res = await attachmentsApi.download(row.id)
+    const blob = res.data instanceof Blob ? res.data : new Blob([res.data as any])
+    saveBlob(blob, row.fileName || `attachment_${row.id}`)
+  } catch {
+    // Toast handled by the request interceptor
+  } finally {
+    attachmentBusyId.value = null
+  }
 }
 
 async function deleteAttachment(id: number) {
+  if (attachmentBusyId.value === id) return
   try {
     await ElMessageBox.confirm('确定删除该附件？', '提示', { type: 'warning' })
-    await fetch(`/api/v1/asset-attachments/${id}`, { method: 'DELETE' })
+  } catch {
+    return // user cancelled
+  }
+  attachmentBusyId.value = id
+  try {
+    await attachmentsApi.remove(id)
     ElMessage.success('删除成功')
     await fetchAttachments()
   } catch {
-    // user cancelled or error
+    // Toast handled by the request interceptor
+  } finally {
+    attachmentBusyId.value = null
   }
 }
 
 async function saveAsset() {
+  if (saving.value) return
   saving.value = true
   try {
     await assetsApi.update(assetId.value, form as any)
@@ -610,26 +703,39 @@ async function saveAsset() {
     isEditing.value = false
     await fetchAsset()
   } catch {
-    ElMessage.error('保存失败')
+    // Toast handled by the request interceptor
   } finally {
     saving.value = false
   }
 }
 
-onMounted(async () => {
-  try {
-    await assetStore.fetchOptions()
-    await fetchAsset()
-    if (activeTab.value === 'log') {
-      await fetchAuditLogs().catch(() => {})
-    }
-    if (activeTab.value === 'maintenance') {
-      await fetchMaintenanceLogs().catch(() => {})
-    }
-    if (activeTab.value === 'attachments') {
-      await fetchAttachments().catch(() => {})
-    }
-  } catch (e) { /* ignore */ }
+function retryLoad() {
+  loadAssetPage()
+}
+
+async function loadAssetPage() {
+  await assetStore.fetchOptions().catch(() => {})
+  await fetchAsset()
+  await loadActiveTab()
+}
+
+async function loadActiveTab() {
+  if (activeTab.value === 'log') {
+    await fetchAuditLogs()
+  } else if (activeTab.value === 'maintenance') {
+    await fetchMaintenanceLogs()
+  } else if (activeTab.value === 'attachments') {
+    await fetchAttachments()
+  }
+}
+
+// Tab panes are lazy: load their data when they are first activated
+watch(activeTab, () => {
+  loadActiveTab()
+})
+
+onMounted(() => {
+  loadAssetPage()
 })
 </script>
 

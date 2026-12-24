@@ -93,7 +93,6 @@
                 size="large"
                 show-password
                 autocomplete="current-password"
-                @keyup.enter="handleLogin"
                 class="form-input"
               />
             </el-form-item>
@@ -107,9 +106,10 @@
             <el-button
               type="primary"
               size="large"
+              native-type="submit"
               :loading="authStore.loading"
+              :disabled="authStore.loading"
               class="login-button"
-              @click="handleLogin"
             >
               <span>登 录</span>
               <svg class="btn-arrow" viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg">
@@ -132,51 +132,12 @@
       </div>
     </div>
   </div>
-
-  <!-- First-time password change dialog -->
-  <el-dialog
-    v-model="newPasswordDialogVisible"
-    title="首次登录请修改密码"
-    width="90%"
-    max-width="400px"
-    :close-on-click-modal="false"
-    class="custom-dialog"
-  >
-    <el-form>
-      <el-form-item label="新密码" required>
-        <el-input
-          id="new-password"
-          v-model="newPassword"
-          type="password"
-          placeholder="请输入新密码（至少8位）"
-          show-password
-          autocomplete="new-password"
-        />
-      </el-form-item>
-      <el-form-item label="确认密码" required>
-        <el-input
-          id="confirm-password"
-          v-model="confirmPassword"
-          type="password"
-          placeholder="请再次输入新密码"
-          show-password
-          autocomplete="new-password"
-          @keyup.enter="handlePasswordChange"
-        />
-      </el-form-item>
-    </el-form>
-    <template #footer>
-      <el-button @click="newPasswordDialogVisible = false">取消</el-button>
-      <el-button type="primary" :loading="passwordChangeLoading" :disabled="passwordChangeLoading" @click="handlePasswordChange">确认修改</el-button>
-    </template>
-  </el-dialog>
 </template>
 
 <script setup lang="ts">
 import { ref, reactive, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
-import { authApi } from '@/api/auth'
 import { settingsApi } from '@/api/settings'
 import { User, Lock } from '@element-plus/icons-vue'
 import type { FormInstance, FormRules } from 'element-plus'
@@ -208,32 +169,6 @@ const rules: FormRules = {
   password: [{ required: true, message: '请输入密码', trigger: 'blur' }]
 }
 
-const newPasswordDialogVisible = ref(false)
-const newPassword = ref('')
-const confirmPassword = ref('')
-const passwordChangeLoading = ref(false)
-
-async function handlePasswordChange() {
-  if (passwordChangeLoading.value) return
-  if (newPassword.value.length < 8) {
-    ElMessage.error('密码长度至少8位')
-    return
-  }
-  if (newPassword.value !== confirmPassword.value) {
-    ElMessage.error('两次输入的密码不一致')
-    return
-  }
-  passwordChangeLoading.value = true
-  try {
-    await authApi.changePassword(undefined, newPassword.value)
-    ElMessage.success('密码修改成功，即将进入系统')
-    newPasswordDialogVisible.value = false
-    router.push('/')
-  } catch {
-    passwordChangeLoading.value = false
-  }
-}
-
 const stats = [
   { value: '—', label: '在册资产', pct: 0 },
   { value: '—', label: '盘点完成率', pct: 0 },
@@ -254,49 +189,56 @@ onMounted(async () => {
   theme.value = 'light'
 
   try {
-    const res: any = await settingsApi.get()
-    if (res.data.systemName) settings.systemName = res.data.systemName
-    if (res.data.siteDescription) settings.siteDescription = res.data.siteDescription
-    if (res.data.logoUrl) settings.logoUrl = res.data.logoUrl
-    if (res.data.version) settings.version = res.data.version
-    if (res.data.companyName) settings.companyName = res.data.companyName
-    if (res.data.contactEmail) settings.contactEmail = res.data.contactEmail
-    if (res.data.contactPhone) settings.contactPhone = res.data.contactPhone
+    // Public endpoint: no session required (the full /settings needs settings:read)
+    const res: any = await settingsApi.getPublic()
+    const d = res.data || {}
+    const name = d.systemName || d.siteName
+    if (name) settings.systemName = name
+    if (d.siteDescription) settings.siteDescription = d.siteDescription
+    if (d.logoUrl) settings.logoUrl = d.logoUrl
+    if (d.version) settings.version = d.version
+    if (d.companyName) settings.companyName = d.companyName
+    if (d.contactEmail) settings.contactEmail = d.contactEmail
+    if (d.contactPhone) settings.contactPhone = d.contactPhone
   } catch {
     // Use defaults
   }
 })
 
 async function handleLogin() {
-  if (!formRef.value) return
+  // Single submit path (form submit + button native-type="submit") with an in-flight guard
+  if (!formRef.value || authStore.loading) return
 
-  await formRef.value.validate(async (valid) => {
-    if (valid) {
-      try {
-        const result = await authStore.login({ username: form.username, password: form.password })
+  const valid = await formRef.value.validate().catch(() => false)
+  if (!valid) return
 
-        // Remember credentials if checked
-        if (form.remember) {
-          localStorage.setItem('remembered_username', form.username)
-          localStorage.setItem('remember_me', 'true')
-        } else {
-          localStorage.removeItem('remembered_username')
-          localStorage.removeItem('remember_me')
-        }
+  try {
+    const result = await authStore.login({ username: form.username, password: form.password })
+    if (!result) return
 
-        if (result?.passwordChangeRequired) {
-          // First login - force password change before proceeding
-          ElMessage.warning('首次登录必须修改密码')
-          newPasswordDialogVisible.value = true
-        } else {
-          ElMessage.success('登录成功')
-          router.push('/')
-        }
-      } catch {
-        // Error handled by interceptor
-      }
+    // Remember credentials if checked
+    if (form.remember) {
+      localStorage.setItem('remembered_username', form.username)
+      localStorage.setItem('remember_me', 'true')
+    } else {
+      localStorage.removeItem('remembered_username')
+      localStorage.removeItem('remember_me')
     }
-  })
+
+    if (result?.passwordChangeRequired) {
+      // The router guard enforces the forced password change on every route
+      ElMessage.warning('首次登录必须修改密码')
+      await router.push('/change-password')
+    } else {
+      ElMessage.success('登录成功')
+      const redirect = typeof router.currentRoute.value.query.redirect === 'string'
+        ? router.currentRoute.value.query.redirect
+        : '/'
+      await router.push(redirect)
+    }
+  } catch {
+    // Error handled by interceptor
+  }
 }
 </script>
 

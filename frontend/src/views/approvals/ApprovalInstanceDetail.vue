@@ -5,6 +5,13 @@
       <el-icon class="is-loading"><Loading /></el-icon> 加载中...
     </div>
 
+    <!-- Load failure: keep a retry path instead of an empty screen -->
+    <el-card v-else-if="loadError" class="info-card">
+      <el-empty description="加载审批详情失败">
+        <el-button type="primary" @click="fetchDetail">重试</el-button>
+      </el-empty>
+    </el-card>
+
     <template v-else-if="instance">
       <!-- Top Info Card -->
       <el-card class="info-card">
@@ -98,13 +105,13 @@
         <el-empty v-else description="暂无审批记录" />
       </el-card>
 
-      <!-- Action Buttons (pending + approver) -->
+      <!-- Action Buttons (pending + current approver with approvals:act, never the applicant) -->
       <div v-if="instance.status === 'pending' && isCurrentApprover" class="action-bar">
         <el-button @click="goBack">返回</el-button>
-        <el-button type="primary" @click="openApproveDialog">通过</el-button>
-        <el-button type="danger" @click="openRejectDialog">拒绝</el-button>
+        <el-button type="primary" :disabled="submitting" @click="openApproveDialog">通过</el-button>
+        <el-button type="danger" :disabled="submitting" @click="openRejectDialog">拒绝</el-button>
       </div>
-      <div v-else-if="instance.status !== 'pending'" class="action-bar">
+      <div v-else class="action-bar">
         <el-button @click="goBack">返回</el-button>
       </div>
     </template>
@@ -113,28 +120,28 @@
     <el-empty v-else description="审批实例不存在" />
 
     <!-- Approve Dialog -->
-    <el-dialog v-model="showApproveDialog" title="审批通过" width="420px">
+    <el-dialog v-model="showApproveDialog" title="审批通过" width="min(92vw, 420px)">
       <el-form label-width="80px">
         <el-form-item label="审批意见">
           <el-input v-model="approvalForm.comment" type="textarea" :rows="3" placeholder="填写审批意见（可选）" />
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="showApproveDialog = false">取消</el-button>
-        <el-button type="primary" :loading="submitting" @click="submitApprove">确认通过</el-button>
+        <el-button :disabled="submitting" @click="showApproveDialog = false">取消</el-button>
+        <el-button type="primary" :loading="submitting" :disabled="submitting" @click="submitApprove">确认通过</el-button>
       </template>
     </el-dialog>
 
     <!-- Reject Dialog -->
-    <el-dialog v-model="showRejectDialog" title="审批拒绝" width="420px">
+    <el-dialog v-model="showRejectDialog" title="审批拒绝" width="min(92vw, 420px)">
       <el-form label-width="80px">
         <el-form-item label="拒绝原因" required>
           <el-input v-model="approvalForm.comment" type="textarea" :rows="3" placeholder="请填写拒绝原因" />
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="showRejectDialog = false">取消</el-button>
-        <el-button type="danger" :loading="submitting" @click="submitReject">确认拒绝</el-button>
+        <el-button :disabled="submitting" @click="showRejectDialog = false">取消</el-button>
+        <el-button type="danger" :loading="submitting" :disabled="submitting" @click="submitReject">确认拒绝</el-button>
       </template>
     </el-dialog>
   </div>
@@ -144,7 +151,8 @@
 import { ref, reactive, computed, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
-import { approvalApi, type ApprovalInstance, type ApprovalChainItem } from '@/api/purchases'
+import { usePermissions } from '@/composables/usePermissions'
+import { approvalApi, type ApprovalInstance } from '@/api/purchases'
 import { ElMessage } from 'element-plus'
 import { Loading } from '@element-plus/icons-vue'
 import dayjs from 'dayjs'
@@ -152,19 +160,30 @@ import dayjs from 'dayjs'
 const route = useRoute()
 const router = useRouter()
 const authStore = useAuthStore()
+const { has } = usePermissions()
 
 const instance = ref<ApprovalInstance | null>(null)
 const loading = ref(false)
+const loadError = ref(false)
 const submitting = ref(false)
 const showApproveDialog = ref(false)
 const showRejectDialog = ref(false)
 const approvalForm = reactive({ comment: '' })
 
 const isCurrentApprover = computed(() => {
-  // Approver check: in a real app, compare with flow step approvers
-  // For now, allow any superuser or the applicant themselves
   const user = authStore.user
-  return user && (user.isSuperuser || user.id === instance.value?.applicantId)
+  const inst = instance.value
+  if (!user || !inst || inst.status !== 'pending') return false
+  // Must hold the approvals:act permission (is_superuser is a superset via the store)
+  if (!has('approvals:act')) return false
+  // The applicant must never approve/reject their own request
+  if (inst.applicantId != null && inst.applicantId === user.id) return false
+  // If the current step names a specific approver, only that user may act
+  const currentStepRecord = (inst.approvalChain || []).find(
+    r => r.step === inst.currentStep && r.approverId != null
+  )
+  if (currentStepRecord && currentStepRecord.approverId !== user.id) return false
+  return true
 })
 
 const activeStepIndex = computed(() => {
@@ -202,12 +221,15 @@ function statusTagType(status: string) {
 
 async function fetchDetail() {
   loading.value = true
+  loadError.value = false
   try {
     const id = Number(route.params.id)
     const res: any = await approvalApi.get(id)
     instance.value = res.data
   } catch {
-    ElMessage.error('加载审批详情失败')
+    // Toast handled by the request interceptor — keep a retry button on screen
+    loadError.value = true
+    instance.value = null
   } finally {
     loading.value = false
   }
@@ -218,17 +240,19 @@ function goBack() {
 }
 
 function openApproveDialog() {
+  if (submitting.value) return
   approvalForm.comment = ''
   showApproveDialog.value = true
 }
 
 function openRejectDialog() {
+  if (submitting.value) return
   approvalForm.comment = ''
   showRejectDialog.value = true
 }
 
 async function submitApprove() {
-  if (!instance.value) return
+  if (!instance.value || submitting.value) return
   submitting.value = true
   try {
     await approvalApi.approve(instance.value.id, { comment: approvalForm.comment })
@@ -236,14 +260,14 @@ async function submitApprove() {
     showApproveDialog.value = false
     await fetchDetail()
   } catch {
-    ElMessage.error('操作失败')
+    // Toast handled by the request interceptor
   } finally {
     submitting.value = false
   }
 }
 
 async function submitReject() {
-  if (!instance.value) return
+  if (!instance.value || submitting.value) return
   if (!approvalForm.comment.trim()) {
     ElMessage.warning('请填写拒绝原因')
     return
@@ -255,7 +279,7 @@ async function submitReject() {
     showRejectDialog.value = false
     await fetchDetail()
   } catch {
-    ElMessage.error('操作失败')
+    // Toast handled by the request interceptor
   } finally {
     submitting.value = false
   }

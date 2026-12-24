@@ -1,4 +1,5 @@
 import request from './request'
+import type { ApiResponse } from '@/types'
 
 export interface AssetTransferLogItem {
   id: number
@@ -42,9 +43,9 @@ export const assetTransfersApi = {
   },
 
   /**
-   * 获取转移记录列表
+   * 获取转移记录列表（后端统一返回 {total, items}）
    */
   list(params?: { page?: number; page_size?: number; keyword?: string }) {
-    return request.get<AssetTransferLogItem[]>('/asset-transfers', { params })
+    return request.get<ApiResponse<AssetTransferLogItem>>('/asset-transfers', { params })
   }
 }

@@ -9,6 +9,11 @@ export interface ApiError {
 }
 
 // User types
+export interface UserScope {
+  scopeType: 'global' | 'department'
+  scopeId: number | null
+}
+
 export interface User {
   id: number
   username: string
@@ -18,6 +23,10 @@ export interface User {
   isSuperuser: boolean
   passwordChangeRequired?: boolean
   createdAt: string
+  // Added by the RBAC backend: role codes, permission codes and data scopes
+  roles?: string[]
+  permissions?: string[]
+  scopes?: UserScope[]
 }
 
 export interface UserCreate {

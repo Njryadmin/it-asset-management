@@ -14,6 +14,19 @@
         </div>
       </template>
 
+      <el-alert
+        v-if="loadError"
+        class="load-error"
+        type="error"
+        :title="loadError"
+        :closable="false"
+        show-icon
+      >
+        <template #default>
+          <el-button type="primary" link @click="fetchFlows">重新加载</el-button>
+        </template>
+      </el-alert>
+
       <div v-loading="loading">
         <el-table :data="flows" stripe class="flow-table">
           <el-table-column prop="name" label="流程名称" min-width="160" />
@@ -38,11 +51,26 @@
           <el-table-column label="操作" min-width="120" fixed="right">
             <template #default="{ row }">
               <div class="action-btn-group">
-                <span class="action-link" @click="openEditDialog(row)">
+                <span
+                  class="action-link"
+                  role="button"
+                  tabindex="0"
+                  @click="openEditDialog(row)"
+                  @keydown.enter.prevent="openEditDialog(row)"
+                  @keydown.space.prevent="openEditDialog(row)"
+                >
                   <el-icon><Edit /></el-icon>
                   <span>编辑</span>
                 </span>
-                <span class="action-link action-link--danger" @click="handleDelete(row)">
+                <span
+                  class="action-link action-link--danger"
+                  role="button"
+                  tabindex="0"
+                  :aria-label="`删除流程 ${row.name}`"
+                  @click="handleDelete(row)"
+                  @keydown.enter.prevent="handleDelete(row)"
+                  @keydown.space.prevent="handleDelete(row)"
+                >
                   <el-icon><Delete /></el-icon>
                   <span>删除</span>
                 </span>
@@ -67,7 +95,7 @@
     <el-dialog
       v-model="dialogVisible"
       :title="isEdit ? '编辑流程' : '新建流程'"
-      width="600px"
+      width="min(92vw, 600px)"
       @close="resetForm"
     >
       <el-form ref="formRef" :model="form" :rules="rules" label-width="100px">
@@ -134,13 +162,12 @@
 
 <script setup lang="ts">
 import { ref, reactive, onMounted } from 'vue'
-import { useAuthStore } from '@/stores/auth'
 import { flowsApi, type ApprovalFlow, type ApprovalFlowForm, type ApprovalStep } from '@/api/purchases'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, Delete } from '@element-plus/icons-vue'
 
-const authStore = useAuthStore()
 const loading = ref(false)
+const loadError = ref('')
 const flows = ref<ApprovalFlow[]>([])
 const total = ref(0)
 const page = ref(1)
@@ -182,13 +209,19 @@ function removeStep(index: number) {
 }
 
 async function fetchFlows() {
+  if (loading.value) return
   loading.value = true
+  loadError.value = ''
   try {
     const res = await flowsApi.list()
-    flows.value = res.data.items || []
-    total.value = res.data.total || flows.value.length
+    const data: any = res.data
+    flows.value = data?.items || []
+    total.value = data?.total ?? flows.value.length
   } catch {
-    ElMessage.error('加载流程列表失败')
+    // Error toast handled by the request interceptor
+    flows.value = []
+    total.value = 0
+    loadError.value = '流程列表加载失败，请稍后重试'
   } finally {
     loading.value = false
   }
@@ -224,7 +257,8 @@ function resetForm() {
 }
 
 async function handleSubmit() {
-  const valid = await formRef.value.validate().catch(() => false)
+  if (submitting.value) return
+  const valid = await formRef.value?.validate().catch(() => false)
   if (!valid) return
 
   // Filter out empty steps
@@ -248,9 +282,9 @@ async function handleSubmit() {
       ElMessage.success('创建成功')
     }
     dialogVisible.value = false
-    fetchFlows()
-  } catch (e: any) {
-    ElMessage.error(e?.response?.data?.detail || '操作失败')
+    await fetchFlows()
+  } catch (e) {
+    // Error toast handled by the request interceptor
   } finally {
     submitting.value = false
   }
@@ -263,11 +297,15 @@ async function handleDelete(row: ApprovalFlow) {
       cancelButtonText: '取消',
       type: 'warning',
     })
+  } catch {
+    return // user cancelled
+  }
+  try {
     await flowsApi.delete(row.id)
     ElMessage.success('删除成功')
-    fetchFlows()
+    await fetchFlows()
   } catch {
-    // user cancelled
+    // Error toast handled by the request interceptor
   }
 }
 

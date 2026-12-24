@@ -41,8 +41,8 @@
                 </div>
               </div>
             </el-popover>
-            <el-dropdown trigger="click" @command="handleExport">
-              <el-button>
+            <el-dropdown trigger="click" :disabled="exporting" @command="handleExport">
+              <el-button :loading="exporting">
                 <el-icon><Download /></el-icon>
                 导出
               </el-button>
@@ -52,11 +52,11 @@
                 </el-dropdown-menu>
               </template>
             </el-dropdown>
-            <el-button @click="showImportDialog = true">
+            <el-button v-if="has('departments:write')" @click="showImportDialog = true">
               <el-icon><Upload /></el-icon>
               导入
             </el-button>
-            <el-button type="primary" @click="showDialog('create')">
+            <el-button v-if="has('departments:write')" type="primary" @click="showDialog('create')">
               <el-icon><Plus /></el-icon>
               新增部门
             </el-button>
@@ -82,6 +82,19 @@
         <el-button @click="reset">重置</el-button>
       </div>
 
+      <el-alert
+        v-if="loadError"
+        class="load-error"
+        type="error"
+        :title="loadError"
+        :closable="false"
+        show-icon
+      >
+        <template #default>
+          <el-button type="primary" link @click="reload">重新加载</el-button>
+        </template>
+      </el-alert>
+
       <!-- Tree Table -->
       <el-table :data="flatDepartments" v-loading="departmentStore.loading" row-key="id" style="width: 100%" class="data-table">
         <template v-for="col in columns" :key="col.key">
@@ -89,10 +102,26 @@
           <el-table-column v-if="col.visible && col.key === 'code'" prop="code" label="编码" width="120" />
           <el-table-column v-if="col.visible && col.key === 'description'" prop="description" label="描述" min-width="200" show-overflow-tooltip />
         </template>
-        <el-table-column label="操作" min-width="120" fixed="right">
+        <el-table-column v-if="has('departments:write')" label="操作" min-width="120" fixed="right">
           <template #default="{ row }">
             <div class="action-btn-group">
-              <span class="action-link" @click="showDialog('edit', row)"><el-icon><Edit /></el-icon><span>编辑</span></span><span class="action-link action-link--danger" @click="handleDelete(row.id)"><el-icon><Delete /></el-icon><span>删除</span></span>
+              <span
+                class="action-link"
+                role="button"
+                tabindex="0"
+                @click="showDialog('edit', row)"
+                @keydown.enter.prevent="showDialog('edit', row)"
+                @keydown.space.prevent="showDialog('edit', row)"
+              ><el-icon><Edit /></el-icon><span>编辑</span></span>
+              <span
+                class="action-link action-link--danger"
+                role="button"
+                tabindex="0"
+                :aria-label="`删除部门 ${row.name}`"
+                @click="handleDelete(row.id)"
+                @keydown.enter.prevent="handleDelete(row.id)"
+                @keydown.space.prevent="handleDelete(row.id)"
+              ><el-icon><Delete /></el-icon><span>删除</span></span>
             </div>
           </template>
         </el-table-column>
@@ -110,7 +139,7 @@
     </el-card>
 
     <!-- Dialog -->
-    <el-dialog v-model="dialogVisible" :title="dialogTitle" width="90%" max-width="500px" class="custom-dialog">
+    <el-dialog v-model="dialogVisible" :title="dialogTitle" width="min(92vw, 500px)" class="custom-dialog">
       <el-form ref="formRef" :model="form" :rules="rules" label-width="100px">
         <el-form-item label="部门名称" prop="name">
           <el-input v-model="form.name" placeholder="请输入部门名称" />
@@ -134,29 +163,31 @@
     </el-dialog>
 
     <!-- Import Dialog -->
-    <el-dialog v-model="showImportDialog" title="导入部门" width="90%" max-width="500px" class="custom-dialog">
+    <el-dialog v-model="showImportDialog" title="导入部门" width="min(92vw, 500px)" class="custom-dialog">
       <el-upload
         ref="uploadRef"
         class="upload-demo"
         drag
         :action="importUrl"
-        :headers="{ Authorization: `Bearer ${token}` }"
+        :headers="uploadHeaders"
         :before-upload="beforeUpload"
         :on-success="handleImportSuccess"
         :on-error="handleImportError"
-        accept=".csv"
+        :accept="CSV_ACCEPT"
+        :disabled="importing"
+        :limit="1"
         :auto-upload="false"
       >
         <el-icon class="el-icon--upload"><UploadFilled /></el-icon>
         <div class="el-upload__text">拖拽CSV文件到此处 或 <em>点击上传</em></div>
         <template #tip>
-          <div class="el-upload__tip">只能上传CSV文件，请先下载模板</div>
+          <div class="el-upload__tip">只能上传 CSV 文件（最大 {{ formatByteSize(IMPORT_MAX_SIZE) }}），请先下载模板</div>
           <el-button size="small" type="primary" @click="downloadTemplate">下载模板</el-button>
         </template>
       </el-upload>
       <template #footer>
         <el-button @click="showImportDialog = false">取消</el-button>
-        <el-button type="primary" @click="submitImport">确定导入</el-button>
+        <el-button type="primary" :loading="importing" @click="submitImport">确定导入</el-button>
       </template>
     </el-dialog>
   </div>
@@ -166,6 +197,9 @@
 import { ref, reactive, computed, onMounted } from 'vue'
 import { useDepartmentStore } from '@/stores/departments'
 import { departmentsApi } from '@/api/departments'
+import { useAuthStore } from '@/stores/auth'
+import { usePermissions } from '@/composables/usePermissions'
+import { IMPORT_MAX_SIZE, formatByteSize, validateUploadFile } from '@/utils/upload'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import type { FormInstance, FormRules } from 'element-plus'
 import type { Department } from '@/types'
@@ -191,15 +225,23 @@ const {
 } = useColumnSettings('department-columns', defaultColumns)
 
 const departmentStore = useDepartmentStore()
+const authStore = useAuthStore()
+const { has } = usePermissions()
 const formRef = ref<FormInstance>()
 const loading = ref(false)
+const exporting = ref(false)
+const importing = ref(false)
+const loadError = ref('')
 const dialogVisible = ref(false)
 const dialogMode = ref<'create' | 'edit'>('create')
 const currentId = ref<number | null>(null)
-const token = localStorage.getItem('token') || ''
+const CSV_ACCEPT = '.csv'
 const importUrl = '/api/v1/departments/import'
 const uploadRef = ref()
 const showImportDialog = ref(false)
+
+// Headers for el-upload (which does not use the axios instance)
+const uploadHeaders = computed(() => ({ Authorization: `Bearer ${authStore.token || ''}` }))
 
 const form = reactive({
   name: '',
@@ -271,27 +313,24 @@ function showDialog(mode: 'create' | 'edit', data?: Department) {
 }
 
 async function handleSubmit() {
-  if (!formRef.value) return
-  
-  await formRef.value.validate(async (valid) => {
-    if (valid) {
-      loading.value = true
-      try {
-        if (dialogMode.value === 'create') {
-          await departmentStore.createDepartment(form as any)
-          ElMessage.success('创建成功')
-        } else {
-          await departmentStore.updateDepartment(currentId.value!, form as any)
-          ElMessage.success('保存成功')
-        }
-        dialogVisible.value = false
-      } catch (error) {
-        // Error handled by interceptor
-      } finally {
-        loading.value = false
-      }
+  if (!formRef.value || loading.value) return
+  const valid = await formRef.value.validate().catch(() => false)
+  if (!valid) return
+  loading.value = true
+  try {
+    if (dialogMode.value === 'create') {
+      await departmentStore.createDepartment(form as any)
+      ElMessage.success('创建成功')
+    } else {
+      await departmentStore.updateDepartment(currentId.value!, form as any)
+      ElMessage.success('保存成功')
     }
-  })
+    dialogVisible.value = false
+  } catch (error) {
+    // Error handled by interceptor
+  } finally {
+    loading.value = false
+  }
 }
 
 async function handleDelete(id: number) {
@@ -301,81 +340,83 @@ async function handleDelete(id: number) {
       cancelButtonText: '取消',
       type: 'warning'
     })
+  } catch {
+    return // user cancelled
+  }
+  try {
     await departmentStore.deleteDepartment(id)
     ElMessage.success('删除成功')
-  } catch (error: any) {
-    if (error !== 'cancel') {
-      ElMessage.error('删除失败')
-    }
+  } catch (error) {
+    // Error handled by interceptor
   }
 }
 
 async function handlePageChange(page: number) {
   departmentStore.params.page = page
-  await departmentStore.fetchDepartments()
+  await reload()
 }
 
 async function search() {
   departmentStore.params.page = 1
-  await departmentStore.fetchDepartments()
+  await reload()
 }
 
 async function reset() {
   departmentStore.params.keyword = ''
   departmentStore.params.page = 1
-  await departmentStore.fetchDepartments()
+  await reload()
 }
 
 async function handleExport(command: string) {
+  if (exporting.value) return
+  exporting.value = true
   try {
     // 收集当前可见字段
     const visibleFields = columns.value.filter(col => col.visible).map(col => col.key)
-    const params = new URLSearchParams()
-    if (visibleFields.length > 0) {
-      params.set('fields', visibleFields.join(','))
-    }
-    const queryString = params.toString()
-    const url = `/api/v1/departments/export${queryString ? '?' + queryString : ''}`
-    const response = await fetch(url, {
-      headers: { Authorization: `Bearer ${token}` }
-    })
-    if (!response.ok) throw new Error('导出失败')
-    const blob = await response.blob()
-    const blobUrl = window.URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = blobUrl
-    a.download = `departments_${dayjs().format('YYYYMMDD_HHmmss')}.csv`
-    document.body.appendChild(a)
-    a.click()
-    document.body.removeChild(a)
-    window.URL.revokeObjectURL(blobUrl)
+    await departmentsApi.exportFile(
+      visibleFields.length > 0 ? { fields: visibleFields.join(',') } : undefined,
+      `departments_${dayjs().format('YYYYMMDD_HHmmss')}.csv`
+    )
     ElMessage.success('导出成功')
   } catch (error) {
-    ElMessage.error('导出失败')
+    // Error handled by interceptor
+  } finally {
+    exporting.value = false
   }
 }
 
-function beforeUpload(file: any) {
-  const isCSV = file.name.endsWith('.csv')
-  if (!isCSV) {
-    ElMessage.error('只能上传CSV文件')
+function beforeUpload(file: File) {
+  const error = validateUploadFile(file, [CSV_ACCEPT], IMPORT_MAX_SIZE, 'CSV')
+  if (error) {
+    ElMessage.error(error)
+    return false
   }
-  return isCSV
+  importing.value = true
+  return true
 }
 
 function handleImportSuccess(response: any) {
-  if (response.imported !== undefined) {
-    ElMessage.success(`导入完成：成功${response.imported}条，跳过${response.skipped}条`)
-    showImportDialog.value = false
-    departmentStore.fetchDepartments()
-  }
+  importing.value = false
+  const imported = response?.imported ?? response?.data?.imported
+  if (imported === undefined) return
+  ElMessage.success(`导入完成：成功${imported}条，跳过${response?.skipped ?? response?.data?.skipped ?? 0}条`)
+  showImportDialog.value = false
+  reload()
 }
 
 function handleImportError(error: any) {
-  ElMessage.error('导入失败')
+  importing.value = false
+  let detail = ''
+  try {
+    detail = JSON.parse(error?.message || '{}')?.detail || ''
+  } catch {
+    detail = ''
+  }
+  ElMessage.error(detail || '导入失败')
 }
 
 function submitImport() {
+  if (importing.value) return
   uploadRef.value?.submit()
 }
 
@@ -393,8 +434,17 @@ function downloadTemplate() {
   window.URL.revokeObjectURL(url)
 }
 
+async function reload() {
+  loadError.value = ''
+  try {
+    await departmentStore.fetchDepartments()
+  } catch (error) {
+    loadError.value = '部门数据加载失败，请稍后重试'
+  }
+}
+
 onMounted(() => {
-  departmentStore.fetchDepartments()
+  reload()
 })
 </script>
 

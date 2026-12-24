@@ -6,6 +6,7 @@ import * as ElementPlusIconsVue from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import App from './App.vue'
 import router from './router'
+import { permission } from './directives/permission'
 import './styles/global.css'
 
 const app = createApp(App)
@@ -35,5 +36,8 @@ for (const [key, component] of Object.entries(ElementPlusIconsVue)) {
 app.use(createPinia())
 app.use(router)
 app.use(ElementPlus)
+
+// v-permission directive: gates buttons/actions on permission codes from /auth/me
+app.directive('permission', permission)
 
 app.mount('#app')

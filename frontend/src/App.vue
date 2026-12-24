@@ -23,7 +23,7 @@ const localThemes: Record<string, any> = {
     card_bg: '#ffffff',
     text_primary: '#0F172A',
     text_secondary: '#475569',
-    text_placeholder: '#94A3B8',
+    text_placeholder: '#64748B',
     border_color: '#E2E8F0',
     border_light: '#F1F5F9',
     shadow: '0 1px 3px rgba(0,0,0,0.06)',

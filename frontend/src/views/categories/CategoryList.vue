@@ -8,8 +8,8 @@
             <span class="item-count">共 {{ categoryStore.categories.length }} 个分类</span>
           </div>
           <div class="header-actions">
-            <el-dropdown trigger="click" @command="handleExport">
-              <el-button>
+            <el-dropdown trigger="click" :disabled="exporting" @command="handleExport">
+              <el-button :loading="exporting">
                 <el-icon><Download /></el-icon>
                 导出
               </el-button>
@@ -19,11 +19,11 @@
                 </el-dropdown-menu>
               </template>
             </el-dropdown>
-            <el-button @click="showImportDialog = true">
+            <el-button v-if="has('categories:write')" @click="showImportDialog = true">
               <el-icon><Upload /></el-icon>
               导入
             </el-button>
-            <el-button type="primary" @click="showDialog('create')">
+            <el-button v-if="has('categories:write')" type="primary" @click="showDialog('create')">
               <el-icon><Plus /></el-icon>
               新增分类
             </el-button>
@@ -49,6 +49,19 @@
         <el-button @click="handleReset">重置</el-button>
       </div>
 
+      <el-alert
+        v-if="loadError"
+        class="load-error"
+        type="error"
+        :title="loadError"
+        :closable="false"
+        show-icon
+      >
+        <template #default>
+          <el-button type="primary" link @click="reload">重新加载</el-button>
+        </template>
+      </el-alert>
+
       <!-- Category Tree -->
       <div class="tree-container">
         <el-tree
@@ -73,16 +86,38 @@
                   <span class="node-meta" v-if="data.code">{{ data.code }}</span>
                 </div>
               </div>
-              <div class="node-actions">
-                <span class="action-link" @click="showDialog('create', data)">
+              <div v-if="has('categories:write')" class="node-actions">
+                <span
+                  class="action-link"
+                  role="button"
+                  tabindex="0"
+                  @click="showDialog('create', data)"
+                  @keydown.enter.prevent="showDialog('create', data)"
+                  @keydown.space.prevent="showDialog('create', data)"
+                >
                   <el-icon><Plus /></el-icon>
                   <span>添加子分类</span>
                 </span>
-                <span class="action-link" @click="showDialog('edit', data)">
+                <span
+                  class="action-link"
+                  role="button"
+                  tabindex="0"
+                  @click="showDialog('edit', data)"
+                  @keydown.enter.prevent="showDialog('edit', data)"
+                  @keydown.space.prevent="showDialog('edit', data)"
+                >
                   <el-icon><Edit /></el-icon>
                   <span>编辑</span>
                 </span>
-                <span class="action-link action-link--danger" @click="handleDelete(data.id)">
+                <span
+                  class="action-link action-link--danger"
+                  role="button"
+                  tabindex="0"
+                  :aria-label="`删除分类 ${data.name}`"
+                  @click="handleDelete(data.id)"
+                  @keydown.enter.prevent="handleDelete(data.id)"
+                  @keydown.space.prevent="handleDelete(data.id)"
+                >
                   <el-icon><Delete /></el-icon>
                   <span>删除</span>
                 </span>
@@ -98,7 +133,7 @@
     </el-card>
 
     <!-- Dialog -->
-    <el-dialog v-model="dialogVisible" :title="dialogTitle" width="90%" max-width="500px" class="custom-dialog">
+    <el-dialog v-model="dialogVisible" :title="dialogTitle" width="min(92vw, 500px)" class="custom-dialog">
       <el-form ref="formRef" :model="form" :rules="rules" label-width="100px">
         <el-form-item label="分类名称" prop="name">
           <el-input v-model="form.name" placeholder="请输入分类名称" />
@@ -120,29 +155,31 @@
     </el-dialog>
 
     <!-- Import Dialog -->
-    <el-dialog v-model="showImportDialog" title="导入分类" width="90%" max-width="500px" class="custom-dialog">
+    <el-dialog v-model="showImportDialog" title="导入分类" width="min(92vw, 500px)" class="custom-dialog">
       <el-upload
         ref="uploadRef"
         class="upload-demo"
         drag
         :action="importUrl"
-        :headers="{ Authorization: `Bearer ${token}` }"
+        :headers="uploadHeaders"
         :before-upload="beforeUpload"
         :on-success="handleImportSuccess"
         :on-error="handleImportError"
-        accept=".csv"
+        :accept="CSV_ACCEPT"
+        :disabled="importing"
+        :limit="1"
         :auto-upload="false"
       >
         <el-icon class="el-icon--upload"><UploadFilled /></el-icon>
         <div class="el-upload__text">拖拽CSV文件到此处 或 <em>点击上传</em></div>
         <template #tip>
-          <div class="el-upload__tip">只能上传CSV文件，请先下载模板</div>
+          <div class="el-upload__tip">只能上传 CSV 文件（最大 {{ formatByteSize(IMPORT_MAX_SIZE) }}），请先下载模板</div>
           <el-button size="small" type="primary" @click="downloadTemplate">下载模板</el-button>
         </template>
       </el-upload>
       <template #footer>
         <el-button @click="showImportDialog = false">取消</el-button>
-        <el-button type="primary" @click="submitImport">确定导入</el-button>
+        <el-button type="primary" :loading="importing" @click="submitImport">确定导入</el-button>
       </template>
     </el-dialog>
   </div>
@@ -151,23 +188,35 @@
 <script setup lang="ts">
 import { ref, reactive, computed, onMounted } from 'vue'
 import { useCategoryStore } from '@/stores/categories'
+import { categoriesApi } from '@/api/categories'
+import { useAuthStore } from '@/stores/auth'
+import { usePermissions } from '@/composables/usePermissions'
+import { IMPORT_MAX_SIZE, formatByteSize, validateUploadFile } from '@/utils/upload'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import type { FormInstance, FormRules } from 'element-plus'
 import type { Category } from '@/types'
 import dayjs from 'dayjs'
 
 const categoryStore = useCategoryStore()
+const authStore = useAuthStore()
+const { has } = usePermissions()
 const formRef = ref<FormInstance>()
 const treeRef = ref()
 const loading = ref(false)
+const exporting = ref(false)
+const importing = ref(false)
+const loadError = ref('')
 const dialogVisible = ref(false)
 const dialogMode = ref<'create' | 'edit'>('create')
 const currentId = ref<number | null>(null)
 const searchKeyword = ref('')
-const token = localStorage.getItem('token') || ''
+const CSV_ACCEPT = '.csv'
 const importUrl = '/api/v1/categories/import'
 const uploadRef = ref()
 const showImportDialog = ref(false)
+
+// Headers for el-upload (which does not use the axios instance)
+const uploadHeaders = computed(() => ({ Authorization: `Bearer ${authStore.token || ''}` }))
 
 const form = reactive({
   name: '',
@@ -249,27 +298,24 @@ function showDialog(mode: 'create' | 'edit', data?: Category) {
 }
 
 async function handleSubmit() {
-  if (!formRef.value) return
-  
-  await formRef.value.validate(async (valid) => {
-    if (valid) {
-      loading.value = true
-      try {
-        if (dialogMode.value === 'create') {
-          await categoryStore.create(form as any)
-          ElMessage.success('创建成功')
-        } else {
-          await categoryStore.update(currentId.value!, form as any)
-          ElMessage.success('保存成功')
-        }
-        dialogVisible.value = false
-      } catch (error) {
-        // Error handled by interceptor
-      } finally {
-        loading.value = false
-      }
+  if (!formRef.value || loading.value) return
+  const valid = await formRef.value.validate().catch(() => false)
+  if (!valid) return
+  loading.value = true
+  try {
+    if (dialogMode.value === 'create') {
+      await categoryStore.create(form as any)
+      ElMessage.success('创建成功')
+    } else {
+      await categoryStore.update(currentId.value!, form as any)
+      ElMessage.success('保存成功')
     }
-  })
+    dialogVisible.value = false
+  } catch (error) {
+    // Error handled by interceptor
+  } finally {
+    loading.value = false
+  }
 }
 
 async function handleDelete(id: number) {
@@ -279,56 +325,63 @@ async function handleDelete(id: number) {
       cancelButtonText: '取消',
       type: 'warning'
     })
+  } catch {
+    return // user cancelled
+  }
+  try {
     await categoryStore.remove(id)
     ElMessage.success('删除成功')
-  } catch (error: any) {
-    if (error !== 'cancel') {
-      ElMessage.error('删除失败')
-    }
+  } catch (error) {
+    // Error handled by interceptor (e.g. 409 分类下仍有资产/子分类)
   }
 }
 
 async function handleExport(command: string) {
+  if (exporting.value) return
+  exporting.value = true
   try {
-    const response = await fetch('/api/v1/categories/export', {
-      headers: { Authorization: `Bearer ${token}` }
-    })
-    const blob = await response.blob()
-    const url = window.URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = `categories_${dayjs().format('YYYYMMDD_HHmmss')}.csv`
-    document.body.appendChild(a)
-    a.click()
-    document.body.removeChild(a)
-    window.URL.revokeObjectURL(url)
+    await categoriesApi.exportFile(`categories_${dayjs().format('YYYYMMDD_HHmmss')}.csv`)
     ElMessage.success('导出成功')
   } catch (error) {
-    ElMessage.error('导出失败')
+    // Error handled by interceptor
+  } finally {
+    exporting.value = false
   }
 }
 
-function beforeUpload(file: any) {
-  const isCSV = file.name.endsWith('.csv')
-  if (!isCSV) {
-    ElMessage.error('只能上传CSV文件')
+function beforeUpload(file: File) {
+  const error = validateUploadFile(file, [CSV_ACCEPT], IMPORT_MAX_SIZE, 'CSV')
+  if (error) {
+    ElMessage.error(error)
+    return false
   }
-  return isCSV
+  importing.value = true
+  return true
 }
 
 function handleImportSuccess(response: any) {
-  if (response.imported !== undefined) {
-    ElMessage.success(`导入完成：成功${response.imported}条，跳过${response.skipped}条`)
-    showImportDialog.value = false
-    categoryStore.fetchTree()
-  }
+  importing.value = false
+  const imported = response?.imported ?? response?.data?.imported
+  if (imported === undefined) return
+  ElMessage.success(`导入完成：成功${imported}条，跳过${response?.skipped ?? response?.data?.skipped ?? 0}条`)
+  showImportDialog.value = false
+  reload()
 }
 
 function handleImportError(error: any) {
-  ElMessage.error('导入失败')
+  importing.value = false
+  // Error toast handled by the request interceptor for axios calls; el-upload bypasses it
+  let detail = ''
+  try {
+    detail = JSON.parse(error?.message || '{}')?.detail || ''
+  } catch {
+    detail = ''
+  }
+  ElMessage.error(detail || '导入失败')
 }
 
 function submitImport() {
+  if (importing.value) return
   uploadRef.value?.submit()
 }
 
@@ -354,8 +407,17 @@ function handleReset() {
   searchKeyword.value = ''
 }
 
+async function reload() {
+  loadError.value = ''
+  try {
+    await categoryStore.fetchTree()
+  } catch (error) {
+    loadError.value = '分类数据加载失败，请稍后重试'
+  }
+}
+
 onMounted(() => {
-  categoryStore.fetchTree()
+  reload()
 })
 </script>
 

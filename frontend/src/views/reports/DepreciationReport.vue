@@ -51,6 +51,18 @@
 
     <!-- Table -->
     <el-card>
+      <el-alert
+        v-if="loadError"
+        class="load-error"
+        type="error"
+        :title="loadError"
+        :closable="false"
+        show-icon
+      >
+        <template #default>
+          <el-button type="primary" link @click="fetchData">重新加载</el-button>
+        </template>
+      </el-alert>
       <div class="table-scroll">
       <el-table :data="depreciations" v-loading="loading" stripe>
         <el-table-column prop="assetName" label="资产名称" min-width="150">
@@ -110,11 +122,11 @@
 
 <script setup lang="ts">
 import { ref, reactive, onMounted } from 'vue'
-import { ElMessage } from 'element-plus'
 import { depreciationApi, type DepreciationItem, type DepreciationSummary } from '@/api/depreciation'
 import dayjs from 'dayjs'
 
 const loading = ref(false)
+const loadError = ref('')
 const depreciations = ref<DepreciationItem[]>([])
 const summary = ref<DepreciationSummary>({ totalOriginalValue: 0, totalCurrentValue: 0, totalAccumulatedDepreciation: 0, totalDepreciationRate: 0 })
 
@@ -126,8 +138,17 @@ function formatNumber(num: number) {
   return num?.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) || '0.00'
 }
 
+const emptySummary: DepreciationSummary = {
+  totalOriginalValue: 0,
+  totalCurrentValue: 0,
+  totalAccumulatedDepreciation: 0,
+  totalDepreciationRate: 0
+}
+
 async function fetchData() {
+  if (loading.value) return
   loading.value = true
+  loadError.value = ''
   try {
     const res = await depreciationApi.list({
       page: pagination.page,
@@ -135,11 +156,16 @@ async function fetchData() {
       keyword: filters.keyword || undefined,
       as_of_date: asOfDate.value
     })
-    depreciations.value = res.data.items
-    pagination.total = res.data.total
-    summary.value = res.data.summary
+    const data: any = res.data || {}
+    depreciations.value = data.items || []
+    pagination.total = data.total || 0
+    summary.value = { ...emptySummary, ...(data.summary || {}) }
   } catch (e) {
-    ElMessage.error('获取折旧数据失败')
+    // Error toast handled by the request interceptor
+    depreciations.value = []
+    pagination.total = 0
+    summary.value = { ...emptySummary }
+    loadError.value = '折旧数据加载失败，请稍后重试'
   } finally {
     loading.value = false
   }
@@ -177,6 +203,7 @@ onMounted(() => {
 .text-danger { color: var(--el-color-danger); }
 .progress-text { font-size: 11px; color: #888; margin-top: 2px; display: block; }
 .pagination { margin-top: 16px; display: flex; justify-content: flex-end; }
+.load-error { margin-bottom: 12px; }
 .table-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; }
 .table-scroll :deep(.el-table) { min-width: 900px; }
 @media (max-width: 768px) {

@@ -97,8 +97,9 @@ export const purchasesApi = {
     return request.get<ApiResponse<PurchaseRequest>>('/purchase-requests', { params })
   },
   
-  getPending() {
-    return request.get<PurchaseRequest[]>('/purchase-requests/pending')
+  /** GET /purchase-requests/pending → { total, items } */
+  getPending(params?: { page?: number; page_size?: number }) {
+    return request.get<ApiResponse<PurchaseRequest>>('/purchase-requests/pending', { params })
   },
   
   get(id: number) {
@@ -116,15 +117,10 @@ export const purchasesApi = {
   submit(id: number) {
     return request.post(`/purchase-requests/${id}/submit`)
   },
-  
-  approve(id: number, comment?: string) {
-    return request.post(`/purchase-requests/${id}/approve`, { comment })
-  },
-  
-  reject(id: number, comment?: string) {
-    return request.post(`/purchase-requests/${id}/reject`, { comment })
-  },
-  
+
+  // Approvals are driven exclusively through the approval-instance endpoints
+  // (approvalApi.approve / approvalApi.reject) — there is no ad-hoc approve/reject here.
+
   markPurchased(id: number, actual_price?: number) {
     return request.post(`/purchase-requests/${id}/purchase`, { actual_price })
   },

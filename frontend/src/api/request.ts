@@ -1,6 +1,7 @@
 import axios from 'axios'
 import { ElMessage } from 'element-plus'
 import router from '@/router'
+import { saveBlob } from '@/utils/download'
 
 const request = axios.create({
   baseURL: '/api/v1',
@@ -41,63 +42,107 @@ function camelToSnake(obj: any): any {
   return obj
 }
 
-// Paths that require admin privileges on the backend
-const ADMIN_ONLY_PATHS = [
-  '/reminders',
-  '/depreciation',
-  '/audit',
-  '/approval-flows',
-  '/approval_flows',
-]
+// Only idempotent requests may be retried automatically (retrying a POST can duplicate a mutation)
+const IDEMPOTENT_METHODS = ['get', 'head']
 
-function isAdminOnlyError(error: any): boolean {
-  if (error?.response?.status !== 403) return false
-  const url = error.config?.url || ''
-  const detail = error.response?.data?.detail
-  // Known admin-only endpoint paths
-  if (ADMIN_ONLY_PATHS.some(p => url.includes(p))) return true
-  // Known admin-only error messages
-  if (detail === '需要管理员权限' || detail === '无权限') return true
-  return false
+// Endpoints where a 401 is a credential/anonymous error rather than an expired session
+function isAuthEndpoint(url?: string): boolean {
+  if (!url) return false
+  return url.includes('/auth/login') || url.includes('/auth/logout')
 }
 
-// Response interceptor
+function statusMessage(status: number): string {
+  switch (status) {
+    case 400:
+      return '请求参数有误'
+    case 401:
+      return '用户名或密码错误'
+    case 403:
+      return '无权限访问'
+    case 404:
+      return '请求的资源不存在'
+    case 409:
+      return '数据冲突，请检查后重试'
+    case 422:
+      return '提交的数据校验未通过'
+    case 429:
+      return '操作过于频繁或账号已锁定，请稍后再试'
+    default:
+      return status >= 500 ? '服务器异常，请稍后重试' : '请求失败，请稍后重试'
+  }
+}
+
+// FastAPI validation errors return detail as an array of objects
+function extractDetailMessage(detail: any): string | null {
+  if (typeof detail === 'string' && detail) return detail
+  if (Array.isArray(detail)) {
+    const parts = detail
+      .map(item => (item && typeof item === 'object' ? item.msg || item.message : String(item)))
+      .filter(Boolean)
+    if (parts.length > 0) return parts.join('；')
+  }
+  if (detail && typeof detail === 'object' && typeof detail.message === 'string') return detail.message
+  return null
+}
+
+// Guards against a burst of 401s pushing several /login navigations
+let unauthorizedRedirecting = false
+
+// Response interceptor — also the single owner of error toasts
 request.interceptors.response.use(
   (response) => {
-    if (response.data && typeof response.data === 'object') {
+    if (response.data && typeof response.data === 'object' && !(response.data instanceof Blob)) {
       response.data = snakeToCamel(response.data)
     }
     return response
   },
   async (error) => {
-    const originalRequest = error.config
+    const originalRequest = error.config || {}
 
-    // Retry once on network errors (no response) — not on 4xx or already retried
-    if (!originalRequest._retry && !error.response && axios.isAxiosError(error)) {
+    // Retry once on network errors (no response) — idempotent methods only, never after a restart
+    const method = String(originalRequest.method || 'get').toLowerCase()
+    if (
+      !originalRequest._retry &&
+      !error.response &&
+      axios.isAxiosError(error) &&
+      IDEMPOTENT_METHODS.includes(method)
+    ) {
       originalRequest._retry = true
       try {
-        const res = await request(originalRequest)
-        return res
+        return await request(originalRequest)
       } catch (retryError) {
         error = retryError as any
       }
     }
 
     const status = error.response?.status
+    const detail = extractDetailMessage(error.response?.data?.detail)
 
-    if (status === 401) {
-      localStorage.removeItem('token')
-      router.push('/login')
-      ElMessage.error('登录已过期，请重新登录')
-    } else if (status === 403) {
-      // Admin-only endpoints: silently suppress known admin-only errors
-      if (!isAdminOnlyError(error)) {
-        ElMessage.error(error.response?.data?.detail || '无权限访问')
+    if (status === 401 && !isAuthEndpoint(originalRequest.url)) {
+      // Clear the pinia session (token ref + localStorage) BEFORE navigating, otherwise the
+      // router guard still sees isLoggedIn() === true and bounces /login back to '/'.
+      const { useAuthStore } = await import('@/stores/auth')
+      useAuthStore().clearSession()
+      if (!unauthorizedRedirecting) {
+        unauthorizedRedirecting = true
+        ElMessage.error('登录已过期，请重新登录')
+        const current = router.currentRoute.value
+        if (current.name !== 'Login') {
+          await router.push({
+            path: '/login',
+            query: current.fullPath && current.fullPath !== '/' ? { redirect: current.fullPath } : undefined
+          })
+        }
+        setTimeout(() => { unauthorizedRedirecting = false }, 800)
       }
-    } else if (error.response?.data?.detail) {
-      ElMessage.error(error.response.data.detail)
+    } else if (status === 403) {
+      ElMessage.error(detail || '无权限访问')
+    } else if (detail) {
+      ElMessage.error(detail)
+    } else if (status) {
+      ElMessage.error(statusMessage(status))
     } else if (!originalRequest._retry) {
-      ElMessage.error('请求失败，请稍后重试')
+      ElMessage.error('网络异常，请稍后重试')
     }
 
     return Promise.reject(error)
@@ -112,10 +157,11 @@ request.interceptors.request.use(
       config.headers.Authorization = `Bearer ${token}`
     }
 
-    // Convert camelCase to snake_case for request body (skip FormData/URLSearchParams)
+    // Convert camelCase to snake_case for request body (skip FormData/URLSearchParams/Blob)
     if (config.data && typeof config.data === 'object' &&
-        !String(config.headers['Content-Type'] || '').includes('multipart/form-data') &&
-        !(config.data instanceof URLSearchParams)) {
+        !(config.data instanceof FormData) &&
+        !(config.data instanceof URLSearchParams) &&
+        !(config.data instanceof Blob)) {
       config.data = camelToSnake(config.data)
     }
 
@@ -133,31 +179,12 @@ request.interceptors.request.use(
 
 export default request
 
-// Helper for file downloads
-export function downloadFile(url: string, params?: Record<string, any>, filename?: string) {
-  const token = localStorage.getItem('token')
-  const queryParams = params ? '?' + new URLSearchParams(
-    Object.entries(params).filter(([_, v]) => v !== undefined && v !== null && v !== '').reduce((acc, [k, v]) => {
-      acc[k] = String(v)
-      return acc
-    }, {} as Record<string, string>)
-  ).toString() : ''
-
-  return fetch(`${request.defaults.baseURL}${url}${queryParams}`, {
-    headers: { Authorization: `Bearer ${token}` }
-  }).then(response => {
-    if (!response.ok) throw new Error('Download failed')
-    return response.blob()
-  }).then(blob => {
-    const downloadUrl = window.URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = downloadUrl
-    a.download = filename || `${url.split('/').pop()}_${Date.now()}.csv`
-    document.body.appendChild(a)
-    a.click()
-    document.body.removeChild(a)
-    window.URL.revokeObjectURL(downloadUrl)
-  }).catch(() => {
-    ElMessage.error('下载失败，请稍后重试')
-  })
+/**
+ * Authenticated file download through the shared axios instance.
+ * Throws when the request fails, so callers can decide when to toast success.
+ */
+export async function downloadFile(url: string, params?: Record<string, any>, filename?: string): Promise<void> {
+  const response = await request.get<Blob>(url, { params, responseType: 'blob' })
+  const blob = response.data instanceof Blob ? response.data : new Blob([response.data as any])
+  saveBlob(blob, filename || `${url.split('/').pop()}_${Date.now()}.csv`)
 }

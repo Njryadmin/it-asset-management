@@ -25,8 +25,18 @@ export interface UserProfile {
 }
 
 export const settingsApi = {
+  /** Requires settings:read — full settings for the admin page */
   get() {
     return request.get<SystemSettings>('/settings')
+  },
+
+  /**
+   * Public branding settings — no authentication required.
+   * Use on the login page and in the layout so branding renders without a session
+   * or without the settings:read permission.
+   */
+  getPublic() {
+    return request.get<Partial<SystemSettings>>('/settings/public')
   },
   
   update(data: Partial<SystemSettings>) {
@@ -47,12 +57,6 @@ export const settingsApi = {
   
   updateProfile(data: { email?: string; full_name?: string }) {
     return request.put('/settings/profile', data)
-  },
-  
-  changePassword(oldPassword: string, newPassword: string) {
-    return request.put('/settings/password', null, {
-      params: { old_password: oldPassword, new_password: newPassword }
-    })
   },
   
   uploadLogo(file: File) {

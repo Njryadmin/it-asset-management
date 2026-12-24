@@ -732,6 +732,24 @@ body {
   color: var(--primary);
 }
 
+/* Keyboard focus ring for action links (span[role=button] / real buttons) */
+.action-link:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+  background-color: var(--primary-bg);
+}
+
+.action-link:focus:not(:focus-visible) {
+  outline: none;
+}
+
+button.action-link {
+  background: transparent;
+  border: none;
+  font: inherit;
+  text-align: left;
+}
+
 .action-link .el-icon {
   font-size: 14px;
   flex-shrink: 0;

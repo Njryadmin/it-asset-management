@@ -1,4 +1,4 @@
-import request from './request'
+import request, { downloadFile } from './request'
 import type { ApiResponse, Supplier, SupplierForm } from '@/types'
 
 export const suppliersApi = {
@@ -24,5 +24,10 @@ export const suppliersApi = {
   
   toggleStatus(id: number) {
     return request.post(`/suppliers/${id}/toggle-status`)
+  },
+
+  /** Authenticated CSV export (throws on failure) */
+  exportFile(params?: { fields?: string }, filename?: string) {
+    return downloadFile('/suppliers/export', params, filename)
   }
 }

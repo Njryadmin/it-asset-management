@@ -41,7 +41,7 @@
                 </div>
               </div>
             </el-popover>
-            <el-button type="primary" @click="showDialog('create')">
+            <el-button v-if="has('purchases:create')" type="primary" @click="showDialog('create')">
               <el-icon><Plus /></el-icon>
               新增采购申请
             </el-button>
@@ -110,16 +110,58 @@
             </template>
           </el-table-column>
         </template>
-        <el-table-column label="操作" width="120" fixed="right">
+        <el-table-column label="操作" width="220" fixed="right">
           <template #default="{ row }">
-            <span class="action-link" @click="showDialog('edit', row)">
-              <el-icon><Edit /></el-icon>
-              <span>编辑</span>
-            </span>
-            <span class="action-link action-link--danger" @click="handleDelete(row.id)">
-              <el-icon><Delete /></el-icon>
-              <span>删除</span>
-            </span>
+            <div class="action-btn-group">
+              <span
+                v-if="has('purchases:create')"
+                class="action-link"
+                role="button"
+                tabindex="0"
+                :aria-label="`编辑 ${row.title}`"
+                @click="showDialog('edit', row)"
+                @keydown.enter.prevent="showDialog('edit', row)"
+              >
+                <el-icon><Edit /></el-icon>
+                <span>编辑</span>
+              </span>
+              <span
+                v-if="has('purchases:create') && row.status === 'draft'"
+                class="action-link"
+                role="button"
+                tabindex="0"
+                :aria-label="`提交 ${row.title}`"
+                @click="handleSubmitRequest(row.id)"
+                @keydown.enter.prevent="handleSubmitRequest(row.id)"
+              >
+                <el-icon><Promotion /></el-icon>
+                <span>提交</span>
+              </span>
+              <span
+                v-if="has('purchases:purchase') && row.status === 'approved'"
+                class="action-link"
+                role="button"
+                tabindex="0"
+                :aria-label="`标记 ${row.title} 已采购`"
+                @click="handlePurchase(row)"
+                @keydown.enter.prevent="handlePurchase(row)"
+              >
+                <el-icon><ShoppingCart /></el-icon>
+                <span>标记已采购</span>
+              </span>
+              <span
+                v-if="has('purchases:create')"
+                class="action-link action-link--danger"
+                role="button"
+                tabindex="0"
+                :aria-label="`删除 ${row.title}`"
+                @click="handleDelete(row.id)"
+                @keydown.enter.prevent="handleDelete(row.id)"
+              >
+                <el-icon><Delete /></el-icon>
+                <span>删除</span>
+              </span>
+            </div>
           </template>
         </el-table-column>
       </el-table>
@@ -136,7 +178,7 @@
     </el-card>
 
     <!-- Dialog -->
-    <el-dialog v-model="dialogVisible" :title="dialogTitle" width="90%" max-width="600px" class="custom-dialog">
+    <el-dialog v-model="dialogVisible" :title="dialogTitle" width="min(92vw, 600px)" class="custom-dialog">
       <el-form ref="formRef" :model="form" :rules="rules" label-width="100px">
         <el-form-item label="标题" prop="title">
           <el-input v-model="form.title" placeholder="请输入标题" />
@@ -160,34 +202,21 @@
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="dialogVisible = false">取消</el-button>
-        <el-button type="primary" :loading="loading" @click="handleSubmit">确定</el-button>
-      </template>
-    </el-dialog>
-
-    <!-- Approve/Reject Dialog -->
-    <el-dialog v-model="actionDialogVisible" :title="actionTitle" width="90%" max-width="400px" class="custom-dialog">
-      <el-form>
-        <el-form-item label="审批意见">
-          <el-input v-model="actionComment" type="textarea" :rows="3" placeholder="请输入审批意见" />
-        </el-form-item>
-      </el-form>
-      <template #footer>
-        <el-button @click="actionDialogVisible = false">取消</el-button>
-        <el-button type="primary" @click="confirmAction">确定</el-button>
+        <el-button :disabled="loading" @click="dialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="loading" :disabled="loading" @click="handleSubmit">确定</el-button>
       </template>
     </el-dialog>
 
     <!-- Purchase Dialog -->
-    <el-dialog v-model="purchaseDialogVisible" title="标记已采购" width="90%" max-width="400px" class="custom-dialog">
+    <el-dialog v-model="purchaseDialogVisible" title="标记已采购" width="min(92vw, 400px)" class="custom-dialog">
       <el-form>
         <el-form-item label="实际价格">
           <el-input-number v-model="actualPrice" :min="0" :precision="2" placeholder="请输入实际价格" />
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="purchaseDialogVisible = false">取消</el-button>
-        <el-button type="primary" @click="confirmPurchase">确定</el-button>
+        <el-button :disabled="purchaseSubmitting" @click="purchaseDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="purchaseSubmitting" :disabled="purchaseSubmitting" @click="confirmPurchase">确定</el-button>
       </template>
     </el-dialog>
   </div>
@@ -196,7 +225,7 @@
 <script setup lang="ts">
 import { ref, reactive, computed, onMounted } from 'vue'
 import { usePurchaseStore } from '@/stores/purchases'
-import { useAuthStore } from '@/stores/auth'
+import { usePermissions } from '@/composables/usePermissions'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import type { FormInstance, FormRules } from 'element-plus'
 import type { PurchaseRequest } from '@/types'
@@ -227,24 +256,21 @@ const {
 } = useColumnSettings('purchase-columns', defaultColumns)
 
 const purchaseStore = usePurchaseStore()
-const authStore = useAuthStore()
+const { has } = usePermissions()
 const formRef = ref<FormInstance>()
 const loading = ref(false)
+const submittingId = ref<number | null>(null)
 const dialogVisible = ref(false)
 const dialogMode = ref<'create' | 'edit'>('create')
 const currentId = ref<number | null>(null)
 
-const actionDialogVisible = ref(false)
-const actionTitle = ref('')
-const actionType = ref<'approve' | 'reject'>('approve')
-const actionComment = ref('')
-const actionRequestId = ref<number | null>(null)
-
+// NOTE: approvals are handled exclusively by the approval-instance engine
+// (src/views/approvals, /approval-instances/{id}/approve|reject). This page has no
+// ad-hoc approve/reject path.
 const purchaseDialogVisible = ref(false)
+const purchaseSubmitting = ref(false)
 const actualPrice = ref<number | undefined>()
 const purchaseRequestId = ref<number | null>(null)
-
-const isAdmin = computed(() => authStore.user?.isSuperuser)
 
 const form = reactive({
   title: '',
@@ -285,14 +311,6 @@ function statusTagType(status: string) {
   return map[status] || 'info'
 }
 
-function handleActionCommand(cmd: string, row: PurchaseRequest) {
-  if (cmd === 'submit') handleSubmitRequest(row.id)
-  else if (cmd === 'delete') handleDelete(row.id)
-  else if (cmd === 'approve') handleApprove(row)
-  else if (cmd === 'reject') handleReject(row)
-  else if (cmd === 'purchase') handlePurchase(row)
-}
-
 function showDialog(mode: 'create' | 'edit', data?: PurchaseRequest) {
   dialogMode.value = mode
   if (mode === 'create') {
@@ -320,105 +338,90 @@ function showDialog(mode: 'create' | 'edit', data?: PurchaseRequest) {
 }
 
 async function handleSubmit() {
-  if (!formRef.value) return
-  
-  await formRef.value.validate(async (valid) => {
-    if (valid) {
-      loading.value = true
-      try {
-        if (dialogMode.value === 'create') {
-          await purchaseStore.create(form as any)
-          ElMessage.success('创建成功')
-        } else {
-          await purchaseStore.update(currentId.value!, form as any)
-          ElMessage.success('保存成功')
-        }
-        dialogVisible.value = false
-      } catch (error) {
-        // Error handled by interceptor
-      } finally {
-        loading.value = false
-      }
+  if (!formRef.value || loading.value) return
+
+  const valid = await formRef.value.validate().catch(() => false)
+  if (!valid) return
+
+  loading.value = true
+  try {
+    if (dialogMode.value === 'create') {
+      await purchaseStore.create(form as any)
+      ElMessage.success('创建成功')
+    } else {
+      await purchaseStore.update(currentId.value!, form as any)
+      ElMessage.success('保存成功')
     }
-  })
+    dialogVisible.value = false
+  } catch {
+    // Toast handled by the request interceptor
+  } finally {
+    loading.value = false
+  }
 }
 
 async function handleSubmitRequest(id: number) {
+  if (submittingId.value !== null) return
   try {
-    await ElMessageBox.confirm('确定要提交此采购申请吗？', '提示', {
+    await ElMessageBox.confirm('确定要提交此采购申请吗？提交后将进入审批流程。', '提示', {
       confirmButtonText: '确定',
       cancelButtonText: '取消',
       type: 'warning'
     })
+  } catch {
+    return // user cancelled
+  }
+  submittingId.value = id
+  try {
     await purchaseStore.submit(id)
     ElMessage.success('提交成功')
-  } catch (error: any) {
-    if (error !== 'cancel') {
-      ElMessage.error('提交失败')
-    }
-  }
-}
-
-function handleApprove(row: PurchaseRequest) {
-  actionType.value = 'approve'
-  actionTitle.value = '审批通过'
-  actionRequestId.value = row.id
-  actionComment.value = ''
-  actionDialogVisible.value = true
-}
-
-function handleReject(row: PurchaseRequest) {
-  actionType.value = 'reject'
-  actionTitle.value = '审批拒绝'
-  actionRequestId.value = row.id
-  actionComment.value = ''
-  actionDialogVisible.value = true
-}
-
-async function confirmAction() {
-  try {
-    if (actionType.value === 'approve') {
-      await purchaseStore.approve(actionRequestId.value!, actionComment.value)
-      ElMessage.success('审批通过')
-    } else {
-      await purchaseStore.reject(actionRequestId.value!, actionComment.value)
-      ElMessage.success('已拒绝')
-    }
-    actionDialogVisible.value = false
-  } catch (error) {
-    // Error handled by interceptor
+  } catch {
+    // Toast handled by the request interceptor
+  } finally {
+    submittingId.value = null
   }
 }
 
 function handlePurchase(row: PurchaseRequest) {
+  if (purchaseSubmitting.value) return
   purchaseRequestId.value = row.id ?? null
   actualPrice.value = row.estimatedPrice ?? undefined
   purchaseDialogVisible.value = true
 }
 
 async function confirmPurchase() {
+  if (purchaseRequestId.value === null || purchaseSubmitting.value) return
+  purchaseSubmitting.value = true
   try {
-    await purchaseStore.markPurchased(purchaseRequestId.value!, actualPrice.value)
+    await purchaseStore.markPurchased(purchaseRequestId.value, actualPrice.value)
     ElMessage.success('已标记为已采购')
     purchaseDialogVisible.value = false
-  } catch (error) {
-    // Error handled by interceptor
+  } catch {
+    // Toast handled by the request interceptor
+  } finally {
+    purchaseSubmitting.value = false
   }
 }
 
 async function handleDelete(id: number) {
+  if (submittingId.value !== null) return
   try {
     await ElMessageBox.confirm('确定要删除此采购申请吗？', '提示', {
       confirmButtonText: '确定',
       cancelButtonText: '取消',
       type: 'warning'
     })
+  } catch {
+    return // user cancelled
+  }
+  submittingId.value = id
+  try {
     await purchaseStore.remove(id)
     ElMessage.success('删除成功')
-  } catch (error: any) {
-    if (error !== 'cancel') {
-      ElMessage.error('删除失败')
-    }
+  } catch {
+    // Toast handled by the request interceptor
+  } finally {
+    submittingId.value = null
   }
 }
 
@@ -440,8 +443,9 @@ async function handlePageChange(page: number) {
 }
 
 onMounted(() => {
-  purchaseStore.fetchRequests()
-  purchaseStore.fetchSuppliers()
+  // Toasts are owned by the interceptor — swallow rejections so they do not bubble as unhandled
+  purchaseStore.fetchRequests().catch(() => {})
+  purchaseStore.fetchSuppliers().catch(() => {})
 })
 </script>
 

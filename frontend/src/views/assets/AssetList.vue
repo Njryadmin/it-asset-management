@@ -11,11 +11,11 @@
             </el-tag>
           </div>
           <div class="header-actions" v-if="selectedAssets.length > 0">
-            <el-button type="danger" @click="handleBatchDelete">
+            <el-button v-if="has('assets:delete')" type="danger" :loading="batchDeleting" :disabled="batchDeleting" @click="handleBatchDelete">
               <el-icon><Delete /></el-icon>
               批量删除 ({{ selectedAssets.length }})
             </el-button>
-            <el-button type="warning" @click="showBatchTransferDialog = true">
+            <el-button v-if="has('assets:assign')" type="warning" @click="showBatchTransferDialog = true">
               <el-icon><RefreshRight /></el-icon>
               批量转移
             </el-button>
@@ -58,8 +58,8 @@
                 </div>
               </div>
             </el-popover>
-            <el-dropdown trigger="click" @command="handleExport">
-              <el-button type="primary">
+            <el-dropdown v-if="has('assets:export')" trigger="click" @command="handleExport">
+              <el-button type="primary" :loading="exporting" :disabled="exporting">
                 <el-icon><Download /></el-icon>
                 导出
                 <el-icon class="el-icon--right"><ArrowDown /></el-icon>
@@ -77,11 +77,11 @@
                 </el-dropdown-menu>
               </template>
             </el-dropdown>
-            <el-button @click="showImportDialog = true">
+            <el-button v-if="has('assets:import')" @click="showImportDialog = true">
               <el-icon><Upload /></el-icon>
               导入
             </el-button>
-            <el-button type="primary" @click="createAsset">
+            <el-button v-if="has('assets:write')" type="primary" @click="createAsset">
               <el-icon><Plus /></el-icon>
               新增资产
             </el-button>
@@ -186,11 +186,27 @@
         <el-table-column label="操作" min-width="120" fixed="right">
           <template #default="{ row }">
             <div class="action-btn-group">
-              <span class="action-link" @click="$router.push(`/assets/${row.id}/edit`)">
+              <span
+                v-if="has('assets:write')"
+                class="action-link"
+                role="button"
+                tabindex="0"
+                :aria-label="`编辑 ${row.name}`"
+                @click="$router.push(`/assets/${row.id}/edit`)"
+                @keydown.enter.prevent="$router.push(`/assets/${row.id}/edit`)"
+              >
                 <el-icon><Edit /></el-icon>
                 <span>编辑</span>
               </span>
-              <span class="action-link action-link--danger" @click="handleDelete(row.id)">
+              <span
+                v-if="has('assets:delete')"
+                class="action-link action-link--danger"
+                role="button"
+                tabindex="0"
+                :aria-label="`删除 ${row.name}`"
+                @click="handleDelete(row.id)"
+                @keydown.enter.prevent="handleDelete(row.id)"
+              >
                 <el-icon><Delete /></el-icon>
                 <span>删除</span>
               </span>
@@ -248,35 +264,35 @@
     </el-drawer>
 
     <!-- Import Dialog -->
-    <el-dialog v-model="showImportDialog" title="导入资产" width="90%" max-width="500px" class="custom-dialog">
+    <el-dialog v-model="showImportDialog" title="导入资产" width="min(92vw, 500px)" class="custom-dialog">
       <el-upload
         ref="uploadRef"
         class="upload-demo"
         drag
         :action="importUrl"
-        :headers="{ Authorization: `Bearer ${token}` }"
+        :headers="uploadHeaders"
         :before-upload="beforeUpload"
         :on-success="handleImportSuccess"
         :on-error="handleImportError"
-        accept=".csv"
+        :accept="IMPORT_ACCEPT"
         :auto-upload="false"
       >
         <el-icon class="el-icon--upload"><UploadFilled /></el-icon>
-        <div class="el-upload__text">拖拽CSV文件到此处 或 <em>点击上传</em></div>
+        <div class="el-upload__text">拖拽 CSV / XLSX 文件到此处 或 <em>点击上传</em></div>
         <template #tip>
-          <div class="el-upload__tip">只能上传CSV文件，请先下载模板</div>
+          <div class="el-upload__tip">只能上传 CSV / XLSX 文件（最大 5MB），请先下载模板</div>
           <el-button size="small" type="primary" @click="downloadTemplate">下载模板</el-button>
         </template>
       </el-upload>
       <template #footer>
-        <el-button type="primary" @click="submitImport">确定导入</el-button>
-        <el-button @click="showImportDialog = false">取消</el-button>
+        <el-button type="primary" :loading="importing" :disabled="importing" @click="submitImport">确定导入</el-button>
+        <el-button :disabled="importing" @click="showImportDialog = false">取消</el-button>
       </template>
     </el-dialog>
   </div>
 
   <!-- Batch Transfer Dialog -->
-  <el-dialog v-model="showBatchTransferDialog" title="批量转移资产" width="500px" class="custom-dialog">
+  <el-dialog v-model="showBatchTransferDialog" title="批量转移资产" width="min(92vw, 500px)" class="custom-dialog">
     <el-form :model="batchTransferForm" label-width="100px">
       <el-form-item label="目标部门">
         <el-select v-model="batchTransferForm.departmentId" placeholder="选择部门" clearable filterable>
@@ -298,64 +314,22 @@
     </template>
   </el-dialog>
 
-  <!-- 新增资产对话框 -->
-  <el-dialog v-model="createDialogVisible" title="新增资产" width="90%" max-width="560px" class="custom-dialog" @close="resetCreateForm">
-    <el-form :model="createForm" label-width="100px">
-      <el-form-item label="资产名称" required>
-        <el-input v-model="createForm.name" placeholder="请输入资产名称" />
-      </el-form-item>
-      <el-form-item label="资产编号" required>
-        <el-input v-model="createForm.assetCode" placeholder="请输入资产编号" />
-      </el-form-item>
-      <el-form-item label="分类">
-        <el-select v-model="createForm.categoryId" placeholder="请选择分类" clearable style="width: 100%;">
-          <el-option v-for="c in flatCategories" :key="c.id" :label="c.name" :value="c.id" />
-        </el-select>
-      </el-form-item>
-      <el-form-item label="供应商">
-        <el-select v-model="createForm.supplierId" placeholder="请选择供应商" clearable style="width: 100%;">
-          <el-option v-for="s in assetStore.suppliers" :key="s.id" :label="s.name" :value="s.id" />
-        </el-select>
-      </el-form-item>
-      <el-form-item label="所属部门">
-        <el-select v-model="createForm.departmentId" placeholder="请选择部门" clearable style="width: 100%;">
-          <el-option v-for="d in flatDepartments" :key="d.id" :label="d.name" :value="d.id" />
-        </el-select>
-      </el-form-item>
-      <el-form-item label="状态">
-        <el-select v-model="createForm.status" style="width: 100%;">
-          <el-option label="闲置" value="idle" />
-          <el-option label="在用" value="in_use" />
-          <el-option label="维修中" value="maintenance" />
-          <el-option label="已报废" value="scrapped" />
-        </el-select>
-      </el-form-item>
-      <el-form-item label="购入日期">
-        <el-date-picker v-model="createForm.purchaseDate" type="date" value-format="YYYY-MM-DD" placeholder="选择日期" style="width: 100%;" />
-      </el-form-item>
-      <el-form-item label="购入价格">
-        <el-input-number v-model="createForm.purchasePrice" :min="0" :precision="2" placeholder="0.00" style="width: 100%;" />
-      </el-form-item>
-    </el-form>
-    <template #footer>
-      <el-button @click="createDialogVisible = false">取消</el-button>
-      <el-button type="primary" :loading="createLoading" @click="handleCreate">确认创建</el-button>
-    </template>
-  </el-dialog>
 </template>
 
 <script setup lang="ts">
 import { ref, reactive, computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAssetStore } from '@/stores/assets'
-import type { AssetStatus } from '@/types'
+import { useAuthStore } from '@/stores/auth'
 import { useDepartmentStore } from '@/stores/departments'
 import { useUserStore } from '@/stores/users'
+import { usePermissions } from '@/composables/usePermissions'
 import { assetsApi } from '@/api/assets'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useColumnSettings } from '@/composables/useColumnSettings'
 import type { ColumnOption } from '@/composables/useColumnSettings'
 import type { Asset } from '@/types'
+import { IMPORT_ACCEPT, IMPORT_EXTS, IMPORT_MAX_SIZE, validateUploadFile } from '@/utils/upload'
 import dayjs from 'dayjs'
 
 const defaultColumns: ColumnOption[] = [
@@ -388,27 +362,20 @@ const {
 
 const router = useRouter()
 const assetStore = useAssetStore()
+const authStore = useAuthStore()
 const departmentStore = useDepartmentStore()
 const userStore = useUserStore()
-const token = localStorage.getItem('token') || ''
+const { has } = usePermissions()
 const importUrl = '/api/v1/assets/import'
 const uploadRef = ref()
+const uploadHeaders = computed(() => ({ Authorization: `Bearer ${authStore.token || ''}` }))
 const showImportDialog = ref(false)
+const importing = ref(false)
+const exporting = ref(false)
+const batchDeleting = ref(false)
 const selectedAssets = ref<Asset[]>([])
 const showBatchTransferDialog = ref(false)
 const batchTransferLoading = ref(false)
-const createDialogVisible = ref(false)
-const createLoading = ref(false)
-const createForm = reactive({
-  name: '',
-  assetCode: '',
-  categoryId: undefined as number | undefined,
-  supplierId: undefined as number | undefined,
-  departmentId: undefined as number | undefined,
-  status: 'idle' as AssetStatus,
-  purchaseDate: '',
-  purchasePrice: undefined as number | undefined,
-})
 const batchTransferForm = reactive({
   departmentId: null as number | null,
   userId: null as number | null,
@@ -485,27 +452,45 @@ function handleSelectionChange(selection: Asset[]) {
   selectedAssets.value = selection
 }
 
+// Backend caps batch operations at 500 ids per request
+const MAX_BATCH_SIZE = 500
+
 async function handleBatchDelete() {
+  if (batchDeleting.value) return
   const count = selectedAssets.value.length
+  if (count > MAX_BATCH_SIZE) {
+    ElMessage.warning(`单次最多删除 ${MAX_BATCH_SIZE} 项资产，请减少选择数量`)
+    return
+  }
   try {
     await ElMessageBox.confirm(
       `确定要删除选中的 ${count} 项资产吗？此操作不可恢复。`,
       '批量删除确认',
       { confirmButtonText: '确认删除', cancelButtonText: '取消', type: 'warning' }
     )
+  } catch {
+    return // user cancelled
+  }
+  batchDeleting.value = true
+  try {
     const ids = selectedAssets.value.map(a => a.id)
     await assetsApi.batchDelete(ids)
     ElMessage.success(`成功删除 ${count} 项资产`)
     selectedAssets.value = []
     await assetStore.fetchAssets()
-  } catch (error: any) {
-    if (error !== 'cancel') {
-      ElMessage.error('批量删除失败')
-    }
+  } catch {
+    // Toast handled by the request interceptor
+  } finally {
+    batchDeleting.value = false
   }
 }
 
 async function confirmBatchTransfer() {
+  if (batchTransferLoading.value) return
+  if (selectedAssets.value.length > MAX_BATCH_SIZE) {
+    ElMessage.warning(`单次最多转移 ${MAX_BATCH_SIZE} 项资产，请减少选择数量`)
+    return
+  }
   if (!batchTransferForm.departmentId && !batchTransferForm.userId) {
     ElMessage.warning('请至少选择目标部门或目标使用人')
     return
@@ -526,59 +511,16 @@ async function confirmBatchTransfer() {
     batchTransferForm.userId = null
     batchTransferForm.reason = ''
     await assetStore.fetchAssets()
-  } catch (error) {
-    ElMessage.error('批量转移失败')
+  } catch {
+    // Toast handled by the request interceptor
   } finally {
     batchTransferLoading.value = false
   }
 }
 
+// Create flow uses the full form page (/assets/create), not an ad-hoc dialog
 function createAsset() {
-  resetCreateForm()
-  createDialogVisible.value = true
-}
-
-function resetCreateForm() {
-  createForm.name = ''
-  createForm.assetCode = ''
-  createForm.categoryId = undefined
-  createForm.supplierId = undefined
-  createForm.departmentId = undefined
-  createForm.status = 'idle'
-  createForm.purchaseDate = ''
-  createForm.purchasePrice = undefined
-}
-
-async function handleCreate() {
-  if (!createForm.name || !createForm.assetCode) {
-    ElMessage.error('请填写资产名称和资产编号')
-    return
-  }
-  createLoading.value = true
-  try {
-    const payload: Record<string, unknown> = {
-      name: createForm.name,
-      asset_code: createForm.assetCode,
-      status: createForm.status,
-    }
-    if (createForm.categoryId !== undefined) payload.category_id = createForm.categoryId
-    if (createForm.supplierId !== undefined) payload.supplier_id = createForm.supplierId
-    if (createForm.departmentId !== undefined) payload.department_id = createForm.departmentId
-    if (createForm.purchaseDate) payload.purchase_date = createForm.purchaseDate
-    if (createForm.purchasePrice !== undefined) payload.purchase_price = createForm.purchasePrice
-    await assetsApi.create(payload as any)
-    ElMessage.success('资产创建成功')
-    createDialogVisible.value = false
-    await assetStore.fetchAssets()
-  } catch {
-    // error handled by interceptor
-  } finally {
-    createLoading.value = false
-  }
-}
-
-function handleActionCommand(cmd: string, row: any) {
-  if (cmd === 'delete') handleDelete(row.id)
+  router.push('/assets/create')
 }
 
 function getCategoryName(id: number | null) {
@@ -615,19 +557,25 @@ async function handlePageChange(page: number) {
 }
 
 async function handleDelete(id: number) {
+  if (batchDeleting.value) return
   try {
     await ElMessageBox.confirm('确定要删除这条资产记录吗？', '提示', {
       confirmButtonText: '确定',
       cancelButtonText: '取消',
       type: 'warning'
     })
+  } catch {
+    return // user cancelled
+  }
+  batchDeleting.value = true
+  try {
     await assetStore.deleteAsset(id)
     ElMessage.success('删除成功')
     await assetStore.fetchAssets()
-  } catch (error: any) {
-    if (error !== 'cancel') {
-      ElMessage.error('删除失败')
-    }
+  } catch {
+    // Toast handled by the request interceptor
+  } finally {
+    batchDeleting.value = false
   }
 }
 
@@ -674,10 +622,12 @@ function applyFilters() {
 }
 
 async function handleExport(command: string) {
+  if (exporting.value) return
+  exporting.value = true
   try {
     const params: Record<string, any> = {}
     let filename = `assets_all_${dayjs().format('YYYYMMDD_HHmmss')}`
-    
+
     if (command === 'filtered') {
       if (assetStore.params.keyword) params.keyword = assetStore.params.keyword
       if (assetStore.params.category_id) params.category_id = assetStore.params.category_id
@@ -686,36 +636,57 @@ async function handleExport(command: string) {
       if (assetStore.params.region) params.region = assetStore.params.region
       filename = `assets_filtered_${dayjs().format('YYYYMMDD_HHmmss')}`
     }
-    
+
+    // exportFile resolves only on success — failures throw and are toasted by the interceptor
     await assetsApi.exportFile(Object.keys(params).length > 0 ? params : undefined, `${filename}.csv`)
     ElMessage.success('导出成功')
-  } catch (error) {
-    ElMessage.error('导出失败')
+  } catch {
+    // Toast handled by the request interceptor — do NOT report success here
+  } finally {
+    exporting.value = false
   }
 }
 
-function beforeUpload(file: any) {
-  const isCSV = file.name.endsWith('.csv')
-  if (!isCSV) {
-    ElMessage.error('只能上传CSV文件')
+function beforeUpload(file: File) {
+  const error = validateUploadFile(file, IMPORT_EXTS, IMPORT_MAX_SIZE, 'CSV / XLSX')
+  if (error) {
+    ElMessage.error(error)
+    return false
   }
-  return isCSV
+  return true
 }
 
 function handleImportSuccess(response: any) {
-  if (response.imported !== undefined) {
-    ElMessage.success(`导入完成：成功${response.imported}条，跳过${response.skipped}条`)
+  importing.value = false
+  const imported = response?.imported ?? response?.data?.imported
+  const skipped = response?.skipped ?? response?.data?.skipped ?? 0
+  if (imported !== undefined) {
+    ElMessage.success(`导入完成：成功${imported}条，跳过${skipped}条`)
     showImportDialog.value = false
+    uploadRef.value?.clearFiles?.()
     assetStore.fetchAssets()
   }
 }
 
 function handleImportError(error: any) {
-  ElMessage.error('导入失败')
+  importing.value = false
+  let detail = ''
+  try {
+    detail = JSON.parse(error?.message || '{}')?.detail || ''
+  } catch {
+    detail = ''
+  }
+  ElMessage.error(detail || '导入失败')
 }
 
 function submitImport() {
-  uploadRef.value?.submit()
+  if (importing.value) return
+  importing.value = true
+  try {
+    uploadRef.value?.submit()
+  } catch {
+    importing.value = false
+  }
 }
 
 function downloadTemplate() {
@@ -733,12 +704,18 @@ function downloadTemplate() {
 }
 
 onMounted(async () => {
-  try {
-    await assetStore.fetchOptions()
-    await assetStore.fetchAssets()
-    await departmentStore.fetchDepartments()
-    await userStore.fetchUsers()
-  } catch (e) { /* ignore - UI handles empty state */ }
+  // Option lists are permission-gated: never call endpoints the user cannot read
+  const tasks: Promise<any>[] = [
+    assetStore.fetchOptions().catch(() => {}),
+    assetStore.fetchAssets().catch(() => {})
+  ]
+  if (has('departments:read')) {
+    tasks.push(departmentStore.fetchDepartments().catch(() => {}))
+  }
+  if (has('users:read')) {
+    tasks.push(userStore.fetchUsers().catch(() => {}))
+  }
+  await Promise.all(tasks)
 })
 </script>
 

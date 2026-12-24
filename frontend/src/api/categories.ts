@@ -1,4 +1,4 @@
-import request from './request'
+import request, { downloadFile } from './request'
 import type { ApiResponse, Category, CategoryForm } from '@/types'
 
 export const categoriesApi = {
@@ -24,5 +24,10 @@ export const categoriesApi = {
   
   delete(id: number) {
     return request.delete(`/categories/${id}`)
+  },
+
+  /** Authenticated CSV export (throws on failure) */
+  exportFile(filename?: string) {
+    return downloadFile('/categories/export', undefined, filename)
   }
 }

@@ -79,6 +79,13 @@
       </el-tabs>
     </el-card>
 
+    <!-- Load failure: keep a retry path instead of a blank grid -->
+    <el-card v-if="loadError" class="chart-card chart-card--wide" style="margin-bottom: 16px">
+      <el-empty description="加载报表数据失败">
+        <el-button type="primary" @click="fetchAll">重试</el-button>
+      </el-empty>
+    </el-card>
+
     <!-- Charts Grid -->
     <div class="charts-grid anim-fade-in-up">
       <!-- Category Tab -->
@@ -242,7 +249,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, onMounted, onBeforeUnmount, watch } from 'vue'
+import { ref, reactive, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
 import { useAssetStore } from '@/stores/assets'
 import { reportsApi, type AssetSummary } from '@/api/reportsApi'
 import { ElMessage } from 'element-plus'
@@ -279,7 +286,9 @@ const trendMonths = ref(6)
 const activeTab = ref('category')
 
 // Computed
-const inUse = computed(() => summary.byStatus['in_use'] ?? 0)
+// NOTE: response keys are converted snake_case -> camelCase by the axios interceptor,
+// so the backend's `by_status: {"in_use": n}` arrives as `byStatus.inUse`.
+const inUse = computed(() => summary.byStatus['inUse'] ?? 0)
 const addedThisMonth = computed(() => summary.thisMonthNew)
 const scrappedThisMonth = computed(() => summary.thisMonthRetired)
 
@@ -290,8 +299,9 @@ const importanceTableData = computed(() => {
   }))
 })
 
+// Keys must match the camelCase-converted keys of summary.byStatus
 const statusLegend = [
-  { key: 'in_use', label: '使用中', color: '#1AAD19' },
+  { key: 'inUse', label: '使用中', color: '#1AAD19' },
   { key: 'idle', label: '闲置', color: '#909399' },
   { key: 'maintenance', label: '维护中', color: '#FF991A' },
   { key: 'retired', label: '已退役', color: '#FA5151' },
@@ -316,12 +326,47 @@ const deptChartRef = ref<HTMLElement | null>(null)
 const importanceChartRef = ref<HTMLElement | null>(null)
 const trendChartRef = ref<HTMLElement | null>(null)
 
-// Chart instances
-let categoryChart: echarts.ECharts | null = null
-let statusChart: echarts.ECharts | null = null
-let deptChart: echarts.ECharts | null = null
-let importanceChart: echarts.ECharts | null = null
-let trendChart: echarts.ECharts | null = null
+// Chart instances — one per chart key, each bound to its current container element
+type ChartKey = 'category' | 'status' | 'department' | 'importance' | 'trend'
+const CHART_KEYS: ChartKey[] = ['category', 'status', 'department', 'importance', 'trend']
+const chartInstances: Record<ChartKey, echarts.ECharts | null> = {
+  category: null, status: null, department: null, importance: null, trend: null
+}
+const chartElements: Record<ChartKey, HTMLElement | null> = {
+  category: null, status: null, department: null, importance: null, trend: null
+}
+
+// One ResizeObserver for all chart containers (replaces window-resize-only handling)
+let resizeObserver: ResizeObserver | null = null
+
+function ensureChart(key: ChartKey, el: HTMLElement): echarts.ECharts {
+  let chart = chartInstances[key]
+  // The container element is re-created when a tab is re-activated: drop the stale instance
+  if (chart && chartElements[key] !== el) {
+    if (chartElements[key]) resizeObserver?.unobserve(chartElements[key] as Element)
+    chart.dispose()
+    chart = null
+  }
+  if (!chart || chart.isDisposed()) {
+    chart = echarts.init(el)
+    chartInstances[key] = chart
+    chartElements[key] = el
+    resizeObserver?.observe(el)
+  }
+  return chart
+}
+
+function disposeAllCharts() {
+  for (const key of CHART_KEYS) {
+    const el = chartElements[key]
+    if (el) resizeObserver?.unobserve(el)
+    chartInstances[key]?.dispose()
+    chartInstances[key] = null
+    chartElements[key] = null
+  }
+  resizeObserver?.disconnect()
+  resizeObserver = null
+}
 
 function getWechatColors() {
   const isDark = document.documentElement.getAttribute('data-theme') === 'dark'
@@ -375,7 +420,7 @@ function makeBarSeries(data: { name: string; value: number }[], horizontal = fal
 // ── Category Chart ──
 function initCategoryChart() {
   if (!categoryChartRef.value) return
-  categoryChart = echarts.init(categoryChartRef.value)
+  const categoryChart = ensureChart('category', categoryChartRef.value)
   const c = getWechatColors()
   if (categoryChartType.value === 'pie') {
     categoryChart.setOption({
@@ -397,7 +442,7 @@ function initCategoryChart() {
 // ── Status Chart ──
 function initStatusChart() {
   if (!statusChartRef.value) return
-  statusChart = echarts.init(statusChartRef.value)
+  const statusChart = ensureChart('status', statusChartRef.value)
   const c = getWechatColors()
   const statusLabelMap: Record<string, string> = {
     in_use: '使用中', idle: '闲置', maintenance: '维护中', retired: '已退役', scrapped: '已报废'
@@ -427,7 +472,7 @@ function initStatusChart() {
 // ── Department Chart ──
 function initDeptChart() {
   if (!deptChartRef.value) return
-  deptChart = echarts.init(deptChartRef.value)
+  const deptChart = ensureChart('department', deptChartRef.value)
   const c = getWechatColors()
   const sorted = [...distribution.byDepartment].sort((a, b) => b.value - a.value).slice(0, 10)
   if (deptChartType.value === 'pie') {
@@ -450,7 +495,7 @@ function initDeptChart() {
 // ── Importance Chart ──
 function initImportanceChart() {
   if (!importanceChartRef.value) return
-  importanceChart = echarts.init(importanceChartRef.value)
+  const importanceChart = ensureChart('importance', importanceChartRef.value)
   const c = getWechatColors()
   const data = distribution.byImportance.map(d => ({
     name: d.name === 'undefined' ? '未分类' : d.name,
@@ -476,7 +521,7 @@ function initImportanceChart() {
 // ── Trend Chart ──
 function initTrendChart() {
   if (!trendChartRef.value) return
-  trendChart = echarts.init(trendChartRef.value)
+  const trendChart = ensureChart('trend', trendChartRef.value)
   const c = getWechatColors()
   const months = trend.value.map(t => t.month)
   const addedData = trend.value.map(t => t.added)
@@ -525,29 +570,22 @@ function initTrendChart() {
   })
 }
 
-function resizeCharts() {
-  categoryChart?.resize()
-  statusChart?.resize()
-  deptChart?.resize()
-  importanceChart?.resize()
-  trendChart?.resize()
-}
-
-// Re-init chart when tab or chart type changes
-function onTabChange(tab: string) {
-  setTimeout(() => {
-    if (tab === 'category') initCategoryChart()
-    else if (tab === 'status') initStatusChart()
-    else if (tab === 'department') initDeptChart()
-    else if (tab === 'importance') initImportanceChart()
-    else if (tab === 'trend') initTrendChart()
-  }, 50)
+// Re-init the chart for a tab after Vue has rendered its pane (no setTimeout guesswork)
+async function onTabChange(tab: string) {
+  await nextTick()
+  if (tab === 'category') initCategoryChart()
+  else if (tab === 'status') initStatusChart()
+  else if (tab === 'department') initDeptChart()
+  else if (tab === 'importance') initImportanceChart()
+  else if (tab === 'trend') initTrendChart()
 }
 
 // Watch chart type changes
 watch(categoryChartType, () => initCategoryChart())
 watch(deptChartType, () => initDeptChart())
 watch(importanceChartType, () => initImportanceChart())
+
+const loadError = ref(false)
 
 async function fetchSummary() {
   try {
@@ -559,7 +597,8 @@ async function fetchSummary() {
     const res = await reportsApi.assetSummary(params)
     Object.assign(summary, res.data)
   } catch {
-    // ignore
+    // Toast handled by the request interceptor — surfaced through loadError/retry
+    loadError.value = true
   }
 }
 
@@ -570,13 +609,13 @@ async function fetchDistribution() {
     if (filterParams.department_id) params.department_id = filterParams.department_id
     if (filterParams.category_id) params.category_id = filterParams.category_id
     const res = await reportsApi.assetDistribution(params)
-    distribution.byCategory = res.data.byCategory
-    distribution.byStatus = res.data.byStatus
-    distribution.byDepartment = res.data.byDepartment
-    distribution.byImportance = res.data.byImportance
-    onTabChange(activeTab.value)
+    distribution.byCategory = res.data.byCategory || []
+    distribution.byStatus = res.data.byStatus || []
+    distribution.byDepartment = res.data.byDepartment || []
+    distribution.byImportance = res.data.byImportance || []
+    await onTabChange(activeTab.value)
   } catch {
-    // ignore
+    loadError.value = true
   } finally {
     chartsLoading.value = false
   }
@@ -585,14 +624,15 @@ async function fetchDistribution() {
 async function fetchTrend() {
   try {
     const res = await reportsApi.assetTrend({ months: trendMonths.value })
-    trend.value = res.data.items
-    if (activeTab.value === 'trend') initTrendChart()
+    trend.value = res.data.items || []
+    if (activeTab.value === 'trend') await onTabChange('trend')
   } catch {
-    // ignore
+    loadError.value = true
   }
 }
 
 async function fetchAll() {
+  loadError.value = false
   await Promise.all([fetchSummary(), fetchDistribution(), fetchTrend()])
 }
 
@@ -629,20 +669,21 @@ function exportCsv() {
 }
 
 onMounted(async () => {
-  try {
-    await assetStore.fetchOptions().catch(() => {})
-    await fetchAll().catch(() => {})
-    window.addEventListener('resize', resizeCharts)
-  } catch (e) { /* ignore */ }
+  // One observer resizes every active chart when its container changes size
+  resizeObserver = new ResizeObserver(() => {
+    for (const key of CHART_KEYS) {
+      const chart = chartInstances[key]
+      if (chart && !chart.isDisposed()) chart.resize()
+    }
+  })
+  await assetStore.fetchOptions().catch(() => {})
+  await fetchAll().catch(() => {})
+  await onTabChange(activeTab.value)
 })
 
 onBeforeUnmount(() => {
-  window.removeEventListener('resize', resizeCharts)
-  categoryChart?.dispose()
-  statusChart?.dispose()
-  deptChart?.dispose()
-  importanceChart?.dispose()
-  trendChart?.dispose()
+  // Symmetric teardown: disconnect observer + dispose every chart instance
+  disposeAllCharts()
 })
 </script>
 

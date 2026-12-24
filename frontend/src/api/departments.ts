@@ -1,4 +1,4 @@
-import request from './request'
+import request, { downloadFile } from './request'
 import type { Department } from '@/types'
 
 export interface DepartmentForm {
@@ -31,5 +31,10 @@ export const departmentsApi = {
   
   delete(id: number) {
     return request.delete(`/departments/${id}`)
+  },
+
+  /** Authenticated CSV export (throws on failure) */
+  exportFile(params?: { fields?: string }, filename?: string) {
+    return downloadFile('/departments/export', params, filename)
   }
 }

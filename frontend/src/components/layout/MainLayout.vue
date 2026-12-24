@@ -35,52 +35,56 @@
         </el-menu-item>
 
         <!-- 资产管理（折叠） -->
-        <el-sub-menu index="/assets">
+        <el-sub-menu v-if="hasAny(['assets:read', 'transfers:read', 'maintenance:read', 'depreciation:read', 'categories:read', 'departments:read', 'suppliers:read'])" index="/assets">
           <template #title>
             <el-icon aria-hidden="true"><Box /></el-icon>
             <span>资产管理</span>
           </template>
-          <el-menu-item index="/assets">
+          <el-menu-item v-if="has('assets:read')" index="/assets">
             <el-icon aria-hidden="true"><Box /></el-icon>
             <span>资产列表</span>
           </el-menu-item>
-          <el-menu-item index="/asset-transfers">
+          <el-menu-item v-if="has('transfers:read')" index="/asset-transfers">
             <el-icon aria-hidden="true"><RefreshRight /></el-icon>
             <span>资产转移</span>
           </el-menu-item>
-          <el-menu-item index="/depreciation">
+          <el-menu-item v-if="has('maintenance:read')" index="/maintenance">
+            <el-icon aria-hidden="true"><Tools /></el-icon>
+            <span>维保记录</span>
+          </el-menu-item>
+          <el-menu-item v-if="has('depreciation:read')" index="/depreciation">
             <el-icon aria-hidden="true"><Wallet /></el-icon>
             <span>折旧报表</span>
           </el-menu-item>
-          <el-divider style="margin: 8px 0" />
-          <el-menu-item index="/categories">
+          <el-divider v-if="hasAny(['categories:read', 'departments:read', 'suppliers:read'])" style="margin: 8px 0" />
+          <el-menu-item v-if="has('categories:read')" index="/categories">
             <el-icon aria-hidden="true"><Grid /></el-icon>
             <span>分类管理</span>
           </el-menu-item>
-          <el-menu-item index="/departments">
+          <el-menu-item v-if="has('departments:read')" index="/departments">
             <el-icon aria-hidden="true"><OfficeBuilding /></el-icon>
             <span>部门管理</span>
           </el-menu-item>
-          <el-menu-item index="/suppliers">
+          <el-menu-item v-if="has('suppliers:read')" index="/suppliers">
             <el-icon aria-hidden="true"><Shop /></el-icon>
             <span>供应商管理</span>
           </el-menu-item>
         </el-sub-menu>
 
         <!-- 采购管理 -->
-        <el-menu-item index="/purchases">
+        <el-menu-item v-if="has('purchases:read')" index="/purchases">
           <el-icon aria-hidden="true"><ShoppingCart /></el-icon>
           <span>采购申请</span>
         </el-menu-item>
 
-        <!-- 用户管理 [admin] -->
-        <el-menu-item v-if="authStore.user?.isSuperuser" index="/users">
+        <!-- 用户管理 -->
+        <el-menu-item v-if="has('users:read')" index="/users">
           <el-icon aria-hidden="true"><User /></el-icon>
           <span>用户管理</span>
         </el-menu-item>
 
-        <!-- 审批管理 [admin]（折叠） -->
-        <el-sub-menu v-if="authStore.user?.isSuperuser" index="/approvals-group">
+        <!-- 审批管理（折叠） -->
+        <el-sub-menu v-if="has('approvals:read')" index="/approvals-group">
           <template #title>
             <el-icon aria-hidden="true"><DocumentChecked /></el-icon>
             <span>审批管理</span>
@@ -89,26 +93,26 @@
             <el-icon aria-hidden="true"><Clock /></el-icon>
             <span>待我审批</span>
           </el-menu-item>
-          <el-menu-item index="/approval-flows">
+          <el-menu-item v-if="has('approvals:config')" index="/approval-flows">
             <el-icon aria-hidden="true"><Setting /></el-icon>
             <span>流程配置</span>
           </el-menu-item>
         </el-sub-menu>
 
-        <!-- 审计日志 [admin] -->
-        <el-menu-item v-if="authStore.user?.isSuperuser" index="/audit">
+        <!-- 审计日志 -->
+        <el-menu-item v-if="has('audit:read')" index="/audit">
           <el-icon aria-hidden="true"><Histogram /></el-icon>
           <span>审计日志</span>
         </el-menu-item>
 
-        <!-- 报表中心 [admin] -->
-        <el-menu-item v-if="authStore.user?.isSuperuser" index="/reports">
+        <!-- 报表中心 -->
+        <el-menu-item v-if="has('reports:read')" index="/reports">
           <el-icon aria-hidden="true"><DataAnalysis /></el-icon>
           <span>报表中心</span>
         </el-menu-item>
 
         <!-- 系统设置 -->
-        <el-menu-item index="/settings">
+        <el-menu-item v-if="has('settings:read')" index="/settings">
           <el-icon aria-hidden="true"><Setting /></el-icon>
           <span>系统设置</span>
         </el-menu-item>
@@ -162,7 +166,13 @@
 
         <div class="header__right">
           <!-- Theme Toggle (Lobe Theme style) -->
-          <button class="theme-toggle" @click="toggleTheme" :title="currentTheme === 'dark' ? '切换浅色主题' : '切换深色主题'">
+          <button
+            type="button"
+            class="theme-toggle"
+            @click="toggleTheme"
+            :title="currentTheme === 'dark' ? '切换浅色主题' : '切换深色主题'"
+            :aria-label="currentTheme === 'dark' ? '切换浅色主题' : '切换深色主题'"
+          >
             <el-icon :size="18">
               <Sunny v-if="currentTheme === 'dark'" />
               <Moon v-else />
@@ -171,16 +181,16 @@
 
           <!-- User dropdown -->
           <el-dropdown trigger="click" @command="handleCommand">
-            <span class="user-info">
-              <div class="user-avatar">
+            <button type="button" class="user-info" aria-label="用户菜单">
+              <span class="user-avatar" aria-hidden="true">
                 <el-icon><User /></el-icon>
-              </div>
+              </span>
               <span class="user-name">{{ authStore.user?.fullName || authStore.user?.username }}</span>
-              <el-icon class="chevron"><ArrowDown /></el-icon>
-            </span>
+              <el-icon class="chevron" aria-hidden="true"><ArrowDown /></el-icon>
+            </button>
             <template #dropdown>
               <el-dropdown-menu>
-                <el-dropdown-item command="settings">
+                <el-dropdown-item v-if="has('settings:read')" command="settings">
                   <el-icon><Setting /></el-icon>
                   系统设置
                 </el-dropdown-item>
@@ -208,17 +218,20 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, onMounted } from 'vue'
+import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
+import { usePermissions } from '@/composables/usePermissions'
 import { settingsApi } from '@/api/settings'
-import { ElMessageBox } from 'element-plus'
-import { Sunny, Moon, DocumentChecked, Histogram, DataAnalysis, RefreshRight, Wallet, Grid, OfficeBuilding, Clock, Setting } from '@element-plus/icons-vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { Sunny, Moon, DocumentChecked, Histogram, DataAnalysis, RefreshRight, Wallet, Grid, OfficeBuilding, Clock, Setting, Tools } from '@element-plus/icons-vue'
 
 const router = useRouter()
 const route = useRoute()
 const authStore = useAuthStore()
+const { has, hasAny } = usePermissions()
 const sidebarVisible = ref(false)
+const loggingOut = ref(false)
 const siteLogo = ref('')
 const siteName = ref('')
 const appVersion = ref('v2.0.0')
@@ -232,6 +245,8 @@ function toggleTheme() {
 const routeTitleMap: Record<string, string> = {
   '/': '仪表盘',
   '/assets': '资产列表',
+  '/assets/create': '新增资产',
+  '/maintenance': '维保记录',
   '/categories': '分类管理',
   '/departments': '部门管理',
   '/suppliers': '供应商管理',
@@ -259,26 +274,38 @@ function onMenuSelect() {
 
 function handleCommand(command: string) {
   if (command === 'logout') {
+    if (loggingOut.value) return
     ElMessageBox.confirm('确定要退出登录吗？', '提示', {
       confirmButtonText: '确定',
       cancelButtonText: '取消',
       type: 'warning'
-    }).then(() => {
-      authStore.logout()
-      router.push('/login')
+    }).then(async () => {
+      if (loggingOut.value) return
+      loggingOut.value = true
+      try {
+        // Revokes the token server-side before clearing local state
+        await authStore.logout()
+        ElMessage.success('已退出登录')
+        await router.push('/login')
+      } finally {
+        loggingOut.value = false
+      }
     }).catch(() => {})
   } else if (command === 'settings') {
     router.push('/settings')
   }
 }
 
-// Close sidebar on window resize to desktop
-watch(() => window.innerWidth, (w) => {
-  if (w >= 768) {
+// Close the mobile sidebar when the viewport becomes desktop-sized.
+// matchMedia fires a real event (window.innerWidth is not reactive).
+const desktopQuery = window.matchMedia('(min-width: 768px)')
+
+function onViewportChange(event: MediaQueryListEvent | MediaQueryList) {
+  if (event.matches) {
     sidebarVisible.value = false
     document.body.style.overflow = ''
   }
-})
+}
 
 // Prevent body scroll when mobile sidebar is open
 watch(sidebarVisible, (visible) => {
@@ -289,18 +316,26 @@ watch(sidebarVisible, (visible) => {
 
 // Fetch user and settings on mount
 onMounted(async () => {
-  if (authStore.token) {
+  desktopQuery.addEventListener('change', onViewportChange)
+  onViewportChange(desktopQuery)
+  if (authStore.token && !authStore.user) {
     authStore.fetchUser().catch(() => {})
   }
-  // Fetch site settings for logo/name
+  // Branding comes from the public endpoint so it renders without settings:read
   try {
-    const res = await settingsApi.get()
-    siteLogo.value = (res.data as any).logoUrl || ''
-    siteName.value = (res.data as any).systemName || 'IT资产'
-    appVersion.value = (res.data as any).version || 'v2.0.0'
+    const res = await settingsApi.getPublic()
+    const data = (res.data || {}) as any
+    siteLogo.value = data.logoUrl || ''
+    siteName.value = data.systemName || data.siteName || 'IT资产'
+    appVersion.value = data.version || 'v2.0.0'
   } catch {
-    // ignore
+    // ignore — defaults stay
   }
+})
+
+onBeforeUnmount(() => {
+  desktopQuery.removeEventListener('change', onViewportChange)
+  document.body.style.overflow = ''
 })
 </script>
 
@@ -608,6 +643,10 @@ onMounted(async () => {
   gap: 8px;
   cursor: pointer;
   padding: 5px 10px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
   border-radius: var(--radius-md);
   transition: background-color var(--transition-fast);
   max-width: 180px;
@@ -615,6 +654,12 @@ onMounted(async () => {
 }
 .user-info:hover {
   background-color: var(--bg-hover);
+}
+.theme-toggle:focus-visible,
+.user-info:focus-visible,
+.hamburger:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
 }
 .user-avatar {
   width: 30px;

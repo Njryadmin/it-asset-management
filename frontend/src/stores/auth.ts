@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import type { User, LoginRequest } from '@/types'
 import { authApi } from '@/api/auth'
 
@@ -8,42 +8,68 @@ export const useAuthStore = defineStore('auth', () => {
   const token = ref<string | null>(localStorage.getItem('token'))
   const loading = ref(false)
 
+  const isSuperuser = computed(() => user.value?.isSuperuser === true)
+  const permissionCodes = computed<string[]>(() => user.value?.permissions ?? [])
+  const roleCodes = computed<string[]>(() => user.value?.roles ?? [])
+
+  function setToken(value: string | null) {
+    token.value = value
+    if (value) {
+      localStorage.setItem('token', value)
+    } else {
+      localStorage.removeItem('token')
+    }
+  }
+
   async function login(credentials: LoginRequest) {
+    if (loading.value) return null
     loading.value = true
     try {
       const response = await authApi.login(credentials)
-      token.value = response.data.accessToken
-      localStorage.setItem('token', response.data.accessToken)
-      await fetchUser()
-      return response.data
-    } catch (error) {
-      throw error
+      const data = response.data
+      setToken(data.accessToken)
+      user.value = null
+      try {
+        await fetchUser()
+      } catch (error) {
+        // /auth/me failed — never keep a half-logged-in token in localStorage
+        clearSession()
+        throw error
+      }
+      return data
     } finally {
       loading.value = false
     }
   }
 
   async function fetchUser() {
-    if (!token.value) return
-    try {
-      const response = await authApi.getMe()
-      user.value = response.data
-    } catch (error: any) {
-      // Only logout on 401 (invalid token), don't logout on network errors
-      if (error.response?.status === 401) {
-        logout()
-      } else {
-        // Network error or server error - just clear user, keep token
-        user.value = null
-      }
-      throw error
-    }
+    if (!token.value) return null
+    const response = await authApi.getMe()
+    user.value = response.data
+    return response.data
   }
 
-  function logout() {
+  /** Clear local session state only (no server call). */
+  function clearSession() {
     user.value = null
-    token.value = null
-    localStorage.removeItem('token')
+    setToken(null)
+  }
+
+  /** Revoke the token server-side, then clear local state. */
+  async function logout() {
+    try {
+      if (token.value) {
+        await authApi.logout()
+      }
+    } catch {
+      // Token may already be expired/revoked — local state is cleared either way
+    }
+    clearSession()
+  }
+
+  /** Store a rotated token (e.g. after change-password) without dropping the session. */
+  function applyToken(newToken: string | null) {
+    setToken(newToken)
   }
 
   function isLoggedIn() {
@@ -51,17 +77,33 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   function isAdmin() {
-    return user.value?.isSuperuser === true
+    return isSuperuser.value
+  }
+
+  /** Permission check against the codes returned by GET /auth/me. */
+  function hasPermission(code: string) {
+    return isSuperuser.value || permissionCodes.value.includes(code)
+  }
+
+  function hasAnyPermission(codes: string[]) {
+    return isSuperuser.value || codes.some(code => permissionCodes.value.includes(code))
   }
 
   return {
     user,
     token,
     loading,
+    isSuperuser,
+    permissionCodes,
+    roleCodes,
     login,
     logout,
+    clearSession,
     fetchUser,
+    applyToken,
     isLoggedIn,
-    isAdmin
+    isAdmin,
+    hasPermission,
+    hasAnyPermission
   }
 })
