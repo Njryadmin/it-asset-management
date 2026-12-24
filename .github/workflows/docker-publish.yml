@@ -62,6 +62,9 @@ jobs:
       RATE_LIMIT_ENABLED: "true"
       RATE_LIMIT_LOGIN: 60/minute
       SEED_DEMO_DATA: "false"
+      # 冒烟与业务流脚本直接用 uvicorn 启动应用，不经过 pytest 的 conftest，
+      # 这里必须给上传目录一个可写路径（默认 /app/static 在 runner 上不可写）。
+      STATIC_DIR: ${{ runner.temp }}/itasset-static
 
     steps:
       - name: Checkout
