@@ -83,10 +83,11 @@
       <div class="pagination-wrapper">
         <el-pagination
           v-model:current-page="page"
-          :page-size="20"
+          v-model:page-size="pageSize"
           :total="total"
-          layout="total, prev, pager, next"
-          @current-change="fetchFlows"
+          :page-sizes="[10, 20, 50, 100]"
+          layout="total, sizes, prev, pager, next"
+          @size-change="onSizeChange"
         />
       </div>
     </el-card>
@@ -161,21 +162,32 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, onMounted } from 'vue'
+import { ref, reactive, computed, onMounted } from 'vue'
 import { flowsApi, type ApprovalFlow, type ApprovalFlowForm, type ApprovalStep } from '@/api/purchases'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, Delete } from '@element-plus/icons-vue'
 
 const loading = ref(false)
 const loadError = ref('')
-const flows = ref<ApprovalFlow[]>([])
+/** 后端 /approval-flows 不分页，一次取全量；分页在前端做 */
+const allFlows = ref<ApprovalFlow[]>([])
 const total = ref(0)
 const page = ref(1)
+const pageSize = ref(20)
 const dialogVisible = ref(false)
 const submitting = ref(false)
 const isEdit = ref(false)
 const editingId = ref<number | null>(null)
 const formRef = ref()
+
+const flows = computed(() => {
+  const start = (page.value - 1) * pageSize.value
+  return allFlows.value.slice(start, start + pageSize.value)
+})
+
+function onSizeChange() {
+  page.value = 1
+}
 
 const form = reactive<ApprovalFlowForm>({
   name: '',
@@ -215,11 +227,14 @@ async function fetchFlows() {
   try {
     const res = await flowsApi.list()
     const data: any = res.data
-    flows.value = data?.items || []
-    total.value = data?.total ?? flows.value.length
+    allFlows.value = data?.items || []
+    total.value = data?.total ?? allFlows.value.length
+    // 删除后当前页可能已空：回退到最后一页
+    const maxPage = Math.max(1, Math.ceil(total.value / pageSize.value))
+    if (page.value > maxPage) page.value = maxPage
   } catch {
     // Error toast handled by the request interceptor
-    flows.value = []
+    allFlows.value = []
     total.value = 0
     loadError.value = '流程列表加载失败，请稍后重试'
   } finally {

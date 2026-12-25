@@ -8,6 +8,7 @@
       <p class="card-desc">
         您的账号 {{ authStore.user?.username }} 当前使用临时密码，必须修改密码后才能继续使用系统。
       </p>
+      <p class="card-desc policy-hint">{{ PASSWORD_POLICY_HINT }}</p>
 
       <el-form ref="formRef" :model="form" :rules="rules" label-position="top" @submit.prevent="handleSubmit">
         <el-form-item label="新密码" prop="newPassword">
@@ -15,7 +16,7 @@
             id="new-password"
             v-model="form.newPassword"
             type="password"
-            placeholder="请输入新密码（至少7位）"
+            :placeholder="`请输入新密码（至少 ${MIN_PASSWORD_LENGTH} 位）`"
             show-password
             autocomplete="new-password"
             size="large"
@@ -58,6 +59,7 @@ import { ElMessage } from 'element-plus'
 import type { FormInstance, FormRules } from 'element-plus'
 import { useAuthStore } from '@/stores/auth'
 import { authApi } from '@/api/auth'
+import { MIN_PASSWORD_LENGTH, PASSWORD_POLICY_HINT, validatePassword } from '@/utils/passwordPolicy'
 
 const router = useRouter()
 const authStore = useAuthStore()
@@ -73,7 +75,14 @@ const form = reactive({
 const rules: FormRules = {
   newPassword: [
     { required: true, message: '请输入新密码', trigger: 'blur' },
-    { min: 7, message: '密码长度至少7位', trigger: 'blur' }
+    {
+      validator: (_rule, value, callback) => {
+        const error = validatePassword(String(value || ''))
+        if (error) callback(new Error(error))
+        else callback()
+      },
+      trigger: 'blur'
+    }
   ],
   confirmPassword: [
     { required: true, message: '请再次输入新密码', trigger: 'blur' },
@@ -148,6 +157,10 @@ async function handleLogout() {
   font-size: 13px;
   color: var(--text-secondary);
   line-height: 1.6;
+}
+
+.policy-hint {
+  margin-top: -8px;
 }
 
 .submit-btn,

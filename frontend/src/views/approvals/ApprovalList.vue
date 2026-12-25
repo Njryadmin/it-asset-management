@@ -78,9 +78,11 @@
       <div class="pagination-wrapper">
         <el-pagination
           v-model:current-page="filterParams.page"
-          :page-size="filterParams.page_size"
+          v-model:page-size="filterParams.page_size"
           :total="total"
-          layout="total, prev, pager, next"
+          :page-sizes="[10, 20, 50, 100]"
+          layout="total, sizes, prev, pager, next"
+          @size-change="onSizeChange"
           @current-change="fetchApprovals"
         />
       </div>
@@ -150,6 +152,11 @@ const emptyDescription = computed(() => {
 })
 
 function onTabChange() {
+  filterParams.page = 1
+  fetchApprovals()
+}
+
+function onSizeChange() {
   filterParams.page = 1
   fetchApprovals()
 }

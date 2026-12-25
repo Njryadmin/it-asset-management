@@ -210,9 +210,11 @@
                 <div v-if="maintenanceTotal > 0" class="pagination-wrapper">
                   <el-pagination
                     v-model:current-page="maintenanceParams.page"
-                    :page-size="maintenanceParams.page_size"
+                    v-model:page-size="maintenanceParams.page_size"
                     :total="maintenanceTotal"
-                    layout="total, prev, pager, next"
+                    :page-sizes="[10, 20, 50]"
+                    layout="total, sizes, prev, pager, next"
+                    @size-change="onMaintenanceSizeChange"
                     @current-change="fetchMaintenanceLogs"
                   />
                 </div>
@@ -412,9 +414,11 @@
                 <div v-if="auditTotal > 0" class="pagination-wrapper">
                   <el-pagination
                     v-model:current-page="auditParams.page"
-                    :page-size="auditParams.page_size"
+                    v-model:page-size="auditParams.page_size"
                     :total="auditTotal"
-                    layout="total, prev, pager, next"
+                    :page-sizes="[10, 20, 50]"
+                    layout="total, sizes, prev, pager, next"
+                    @size-change="onAuditSizeChange"
                     @current-change="fetchAuditLogs"
                   />
                 </div>
@@ -1278,6 +1282,11 @@ async function fetchMaintenanceLogs() {
   }
 }
 
+function onMaintenanceSizeChange() {
+  maintenanceParams.page = 1
+  fetchMaintenanceLogs()
+}
+
 function openMaintenanceDialog(row?: MaintenanceLog) {
   if (row) {
     editingMaintenanceLog.value = row
@@ -1620,6 +1629,11 @@ async function fetchAuditLogs() {
   } finally {
     auditLoading.value = false
   }
+}
+
+function onAuditSizeChange() {
+  auditParams.page = 1
+  fetchAuditLogs()
 }
 
 // ───────────────────────── 页签懒加载 ─────────────────────────

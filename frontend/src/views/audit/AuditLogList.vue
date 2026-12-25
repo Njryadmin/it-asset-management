@@ -129,9 +129,11 @@
       <div class="pagination-wrapper">
         <el-pagination
           v-model:current-page="filterParams.page"
-          :page-size="filterParams.page_size"
+          v-model:page-size="filterParams.page_size"
           :total="total"
-          layout="total, prev, pager, next"
+          :page-sizes="[10, 20, 50, 100]"
+          layout="total, sizes, prev, pager, next"
+          @size-change="onSizeChange"
           @current-change="fetchLogs"
         />
       </div>
@@ -201,6 +203,11 @@ const bizTypeOptions = Object.keys(bizTypeLabels).map((value) => ({
 
 function bizTypeLabel(row: AuditLogItem): string {
   return row.bizTypeLabel || bizTypeLabels[row.bizType] || row.bizType || '-'
+}
+
+function onSizeChange() {
+  filterParams.page = 1
+  fetchLogs()
 }
 
 function onTabChange() {

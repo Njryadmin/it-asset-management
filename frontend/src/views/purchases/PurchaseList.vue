@@ -230,9 +230,11 @@
       <div class="pagination-wrapper">
         <el-pagination
           v-model:current-page="purchaseStore.params.page"
-          :page-size="purchaseStore.params.page_size"
+          v-model:page-size="purchaseStore.params.page_size"
           :total="purchaseStore.total"
-          layout="total, prev, pager, next"
+          :page-sizes="[10, 20, 50, 100]"
+          layout="total, sizes, prev, pager, next"
+          @size-change="handleSizeChange"
           @current-change="handlePageChange"
         />
       </div>
@@ -684,6 +686,12 @@ async function reset() {
 
 async function handlePageChange(page: number) {
   purchaseStore.params.page = page
+  await purchaseStore.fetchRequests()
+}
+
+async function handleSizeChange(size: number) {
+  purchaseStore.params.page_size = size
+  purchaseStore.params.page = 1
   await purchaseStore.fetchRequests()
 }
 

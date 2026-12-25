@@ -51,7 +51,7 @@
             :closable="false"
             show-icon
             class="policy-alert"
-            title="密码至少 7 位，且需包含大写字母、小写字母、数字、符号中的至少三类。"
+            :title="PASSWORD_POLICY_HINT"
           />
 
           <el-form
@@ -110,6 +110,7 @@ import type { FormInstance, FormRules } from 'element-plus'
 import { settingsApi } from '@/api/settings'
 import { ROLE_LABELS } from '@/api/roles'
 import { useAuthStore } from '@/stores/auth'
+import { PASSWORD_POLICY_HINT, validatePassword } from '@/utils/passwordPolicy'
 
 const authStore = useAuthStore()
 
@@ -139,16 +140,6 @@ const roleLabels = computed(() =>
   (authStore.user?.roles ?? []).map(code => ROLE_LABELS[code] || code)
 )
 
-/** Mirrors app.core.security.validate_password_strength (server is authoritative) */
-function passwordClassCount(value: string): number {
-  return [
-    /[a-z]/.test(value),
-    /[A-Z]/.test(value),
-    /\d/.test(value),
-    /[^A-Za-z0-9]/.test(value)
-  ].filter(Boolean).length
-}
-
 const profileRules: FormRules = {
   fullName: [{ max: 50, message: '姓名不能超过 50 个字符', trigger: 'blur' }],
   email: [
@@ -164,10 +155,8 @@ const passwordRules: FormRules = {
     {
       validator: (_rule, value: string, callback) => {
         if (!value) return callback()
-        if (value.length < 7) return callback(new Error('密码长度至少 7 位'))
-        if (passwordClassCount(value) < 3) {
-          return callback(new Error('需包含大写字母、小写字母、数字、符号中的至少三类'))
-        }
+        const error = validatePassword(value)
+        if (error) return callback(new Error(error))
         callback()
       },
       trigger: 'blur'

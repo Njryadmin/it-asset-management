@@ -160,9 +160,11 @@
       <div class="pagination-wrapper">
         <el-pagination
           v-model:current-page="userStore.params.page"
-          :page-size="userStore.params.page_size"
+          v-model:page-size="userStore.params.page_size"
           :total="userStore.total"
-          layout="total, prev, pager, next"
+          :page-sizes="[10, 20, 50, 100]"
+          layout="total, sizes, prev, pager, next"
+          @size-change="handleSizeChange"
           @current-change="handlePageChange"
         />
       </div>
@@ -182,6 +184,7 @@
         </el-form-item>
         <el-form-item v-if="dialogMode === 'create'" label="密码" prop="password">
           <el-input v-model="form.password" type="password" placeholder="请输入密码" show-password />
+          <p class="password-policy-hint">{{ PASSWORD_POLICY_HINT }}</p>
         </el-form-item>
         <el-form-item label="管理员">
           <el-switch v-model="form.is_superuser" />
@@ -240,6 +243,7 @@
       <el-form>
         <el-form-item label="新密码">
           <el-input v-model="newPassword" type="password" placeholder="请输入新密码" show-password />
+          <p class="password-policy-hint">{{ PASSWORD_POLICY_HINT }}</p>
         </el-form-item>
       </el-form>
       <template #footer>
@@ -284,6 +288,7 @@ import { useColumnSettings } from '@/composables/useColumnSettings'
 import type { ColumnOption } from '@/composables/useColumnSettings'
 import { CopyDocument, Loading } from '@element-plus/icons-vue'
 import dayjs from 'dayjs'
+import { PASSWORD_POLICY_HINT, validatePassword } from '@/utils/passwordPolicy'
 
 const defaultColumns: ColumnOption[] = [
   { key: 'username', label: '用户名', visible: true },
@@ -442,7 +447,14 @@ const rules: FormRules = {
   ],
   password: [
     { required: true, message: '请输入密码', trigger: 'blur' },
-    { min: 6, message: '密码长度至少6位', trigger: 'blur' }
+    {
+      validator: (_rule, value, callback) => {
+        const error = validatePassword(String(value || ''))
+        if (error) callback(new Error(error))
+        else callback()
+      },
+      trigger: 'blur'
+    }
   ]
 }
 
@@ -556,8 +568,9 @@ async function handleSubmit() {
 
 async function handleChangePassword() {
   if (passwordSaving.value) return
-  if (!newPassword.value || newPassword.value.length < 6) {
-    ElMessage.error('密码长度至少6位')
+  const error = validatePassword(newPassword.value)
+  if (error) {
+    ElMessage.error(error)
     return
   }
   passwordSaving.value = true
@@ -671,6 +684,12 @@ async function handlePageChange(page: number) {
   await userStore.fetchUsers()
 }
 
+async function handleSizeChange(size: number) {
+  userStore.params.page_size = size
+  userStore.params.page = 1
+  await userStore.fetchUsers()
+}
+
 onMounted(() => {
   userStore.fetchUsers().catch(() => {})
   // Preload roles so the 角色 column can show labels instead of raw codes
@@ -679,6 +698,13 @@ onMounted(() => {
 </script>
 
 <style scoped>
+.password-policy-hint {
+  margin: 4px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-secondary, #909399);
+}
+
 .page-container {
   max-width: 1400px;
   margin: 0 auto;

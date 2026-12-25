@@ -488,9 +488,11 @@
                 <div class="outbox-pagination">
                   <el-pagination
                     v-model:current-page="outboxQuery.page"
-                    :page-size="outboxQuery.pageSize"
+                    v-model:page-size="outboxQuery.pageSize"
                     :total="outboxTotal"
-                    layout="total, prev, pager, next"
+                    :page-sizes="[10, 20, 50, 100]"
+                    layout="total, sizes, prev, pager, next"
+                    @size-change="onOutboxSizeChange"
                     @current-change="fetchOutbox"
                   />
                 </div>
@@ -1155,6 +1157,11 @@ async function fetchOutbox() {
 }
 
 function onOutboxFilterChange() {
+  outboxQuery.page = 1
+  fetchOutbox()
+}
+
+function onOutboxSizeChange() {
   outboxQuery.page = 1
   fetchOutbox()
 }

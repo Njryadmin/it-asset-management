@@ -1,6 +1,7 @@
 import { createApp } from 'vue'
 import { createPinia } from 'pinia'
 import ElementPlus from 'element-plus'
+import zhCn from 'element-plus/es/locale/lang/zh-cn'
 import 'element-plus/dist/index.css'
 import * as ElementPlusIconsVue from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
@@ -35,7 +36,8 @@ for (const [key, component] of Object.entries(ElementPlusIconsVue)) {
 
 app.use(createPinia())
 app.use(router)
-app.use(ElementPlus)
+// 中文语言包：统一表格空态（暂无数据）、分页（共 N 条 / 20条/页）等组件内置文案
+app.use(ElementPlus, { locale: zhCn })
 
 // v-permission directive: gates buttons/actions on permission codes from /auth/me
 app.directive('permission', permission)

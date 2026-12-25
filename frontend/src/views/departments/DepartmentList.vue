@@ -130,9 +130,11 @@
       <div class="pagination-wrapper">
         <el-pagination
           v-model:current-page="departmentStore.params.page"
-          :page-size="departmentStore.params.page_size"
+          v-model:page-size="departmentStore.params.page_size"
           :total="departmentStore.total"
-          layout="total, prev, pager, next"
+          :page-sizes="[10, 20, 50, 100]"
+          layout="total, sizes, prev, pager, next"
+          @size-change="handleSizeChange"
           @current-change="handlePageChange"
         />
       </div>
@@ -353,6 +355,12 @@ async function handleDelete(id: number) {
 
 async function handlePageChange(page: number) {
   departmentStore.params.page = page
+  await reload()
+}
+
+async function handleSizeChange(size: number) {
+  departmentStore.params.page_size = size
+  departmentStore.params.page = 1
   await reload()
 }
 
