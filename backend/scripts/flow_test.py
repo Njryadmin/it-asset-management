@@ -409,7 +409,24 @@ def main() -> int:
             json_body={**asset_payload, "asset_code": f"FLOW-{ts}-DENY"},
         )
         flow.step("部门负责人无权查看审计日志", "GET", f"{API}/audit-logs", 403, token=dept_token)
-        flow.step("部门负责人无权查看用户", "GET", f"{API}/users", 403, token=dept_token)
+        # v3.1 起 dept_owner 增加 users:read（盘点登记需要选择「实盘使用人」），
+        # 用户列表对部门负责人可读；写操作仍然必须 403。
+        users_visible = flow.step(
+            "部门负责人可查看用户列表（v3.1 起）", "GET", f"{API}/users", 200, token=dept_token
+        )
+        ensure(users_visible.get("total", 0) >= 1, "部门负责人看不到任何用户")
+        flow.step(
+            "部门负责人无权新建用户",
+            "POST",
+            f"{API}/users",
+            403,
+            token=dept_token,
+            json_body={
+                "username": f"flowtest_dept_deny_{ts}",
+                "email": f"flowtest_dept_deny_{ts}@example.com",
+                "password": TEST_PASSWORD,
+            },
+        )
 
         # ---------- 维保记录 ----------
         maintenance = flow.step(
