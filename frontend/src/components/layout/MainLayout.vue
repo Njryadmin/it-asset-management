@@ -146,11 +146,12 @@
       </el-header>
 
       <!-- Content -->
+      <!-- 不要用 <transition mode="out-in"> 包裹动态路由组件：Vue 3.5 下第二次切换会丢失
+           离场回调（afterLeave 不触发 → transition 的 isLeaving 永久为 true），内容区白屏
+           且之后所有路由切换都只渲染空占位。淡入效果改由 CSS 动画实现（见 global.css）。 -->
       <el-main class="main-content">
         <router-view v-slot="{ Component }">
-          <transition name="fade" mode="out-in">
-            <component :is="Component" />
-          </transition>
+          <component :is="Component" />
         </router-view>
       </el-main>
 
@@ -780,13 +781,9 @@ onBeforeUnmount(() => {
   transition: background-color var(--transition-slow);
 }
 
-/* ── Fade Transition ── */
-.fade-enter-active, .fade-leave-active {
-  transition: opacity var(--transition-base);
-}
-.fade-enter-from, .fade-leave-to {
-  opacity: 0;
-}
+/* ── 路由页面淡入由 CSS 动画实现（见 global.css 的 .main-content > *），
+      不再使用 <transition mode="out-in">
+      ── */
 
 /* ── Responsive: Mobile ── */
 @media (max-width: 768px) {

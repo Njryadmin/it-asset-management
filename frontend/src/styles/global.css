@@ -791,3 +791,22 @@ button.action-link {
   gap: 4px;
   flex-wrap: nowrap;
 }
+
+/* ── 路由页面切换淡入 ──
+   替代原先的 <transition mode="out-in">：Vue 3.5 下 out-in 与 <component :is> 组合会在
+   第二次路由切换时丢失离场回调 afterLeave（isLeaving 永久为 true），内容区白屏且之后
+   所有切换都只渲染空占位。CSS 动画不参与 Vue 的 transition 状态机，也不阻塞新旧页面挂载。 */
+.main-content > * {
+  animation: page-fade-in 0.2s ease;
+}
+
+@keyframes page-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .main-content > * {
+    animation: none;
+  }
+}
