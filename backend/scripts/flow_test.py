@@ -319,8 +319,15 @@ def main() -> int:
                 token=approver_token,
                 json_body={"actual_price": "1180.00"},
             )
-            created_asset = purchased["asset"]
-            flow.created["assets"].append(created_asset["id"])
+            # v3.1：入库按申请数量生成 N 条资产，响应为 {"purchase_request", "assets": [...]}。
+            created_assets = purchased["assets"]
+            expected_qty = pr.get("quantity", 1)
+            ensure(
+                len(created_assets) == expected_qty,
+                f"入库生成的资产数量与申请数量不一致：{len(created_assets)} != {expected_qty}",
+            )
+            flow.created["assets"].extend(item["id"] for item in created_assets)
+            created_asset = created_assets[0]
             code = created_asset["asset_code"]
             ensure(
                 bool(ASSET_CODE_RE.match(code)),
