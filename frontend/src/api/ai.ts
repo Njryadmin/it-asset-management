@@ -185,7 +185,11 @@ export const aiApi = {
 
   /** POST /ai/import/remap — 按调整后的映射/默认值重新分析（复用缓存，不重新上传），需要 assets:import */
   remapImport(payload: AIImportRemapPayload) {
-    return request.post<AIImportAnalysis>('/ai/import/remap', payload, { timeout: 120000 })
+    // 请求体里的键是源表头与系统字段键（属于数据），不能被全局 camelCase→snake_case 改写
+    return request.post<AIImportAnalysis>('/ai/import/remap', payload, {
+      timeout: 120000,
+      skipSnakeConversion: true
+    } as any)
   },
 
   /** POST /ai/import/commit — 需要 assets:import */

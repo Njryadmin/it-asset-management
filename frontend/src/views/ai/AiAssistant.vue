@@ -975,10 +975,19 @@ const mappingDraft = reactive<Record<string, string>>({})
 const defaultsDraft = reactive<Record<string, string>>({})
 const categoryNames = ref<string[]>([])
 
+/** 响应拦截器会把对象键里的 snake_case 改写为 camelCase，含下划线的源表头做一次兜底 */
+function mappingValueOf(current: AIImportAnalysis, header: string): string {
+  const mapping = current.mapping || {}
+  if (Object.prototype.hasOwnProperty.call(mapping, header)) return mapping[header] || ''
+  const camel = header.replace(/_([a-z])/g, (_match, letter: string) => letter.toUpperCase())
+  if (Object.prototype.hasOwnProperty.call(mapping, camel)) return mapping[camel] || ''
+  return ''
+}
+
 function syncDrafts(current: AIImportAnalysis) {
   for (const key of Object.keys(mappingDraft)) delete mappingDraft[key]
   for (const header of current.headers) {
-    mappingDraft[header] = current.mapping?.[header] || ''
+    mappingDraft[header] = mappingValueOf(current, header)
   }
   for (const key of Object.keys(defaultsDraft)) delete defaultsDraft[key]
   Object.assign(defaultsDraft, current.defaults || {})

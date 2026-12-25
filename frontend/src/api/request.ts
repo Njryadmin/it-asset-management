@@ -158,10 +158,12 @@ request.interceptors.request.use(
     }
 
     // Convert camelCase to snake_case for request body (skip FormData/URLSearchParams/Blob)
+    // 也可用 skipSnakeConversion 跳过：某些请求体的键本身就是数据（如源表头、系统字段键），不能被改写
     if (config.data && typeof config.data === 'object' &&
         !(config.data instanceof FormData) &&
         !(config.data instanceof URLSearchParams) &&
-        !(config.data instanceof Blob)) {
+        !(config.data instanceof Blob) &&
+        !(config as any).skipSnakeConversion) {
       config.data = camelToSnake(config.data)
     }
 
