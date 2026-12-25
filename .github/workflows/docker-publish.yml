@@ -57,14 +57,17 @@ jobs:
       REDIS_PORT: "6379"
       ADMIN_INIT_USERNAME: admin
       ADMIN_INIT_PASSWORD: Ci-Smoke-Passw0rd!
-      # 两个验收脚本在同一分钟内会登录十余次，放宽 IP 限流避免误判；
+      # 三个验收脚本在同一分钟内会登录十余次，放宽 IP 限流避免误判；
       # 账号锁定（数据库计数）仍然按默认策略生效并被测试覆盖。
       RATE_LIMIT_ENABLED: "true"
-      RATE_LIMIT_LOGIN: 60/minute
+      RATE_LIMIT_LOGIN: 120/minute
       SEED_DEMO_DATA: "false"
       # 冒烟与业务流脚本直接用 uvicorn 启动应用，不经过 pytest 的 conftest，
       # 这里必须给上传目录一个可写路径（默认 /app/static 在 runner 上不可写）。
       STATIC_DIR: /tmp/itasset-static
+      # v3.1 起 create_app() 还会创建私有附件目录；默认 /app/attachments 在 runner
+      # 上同样不可写，会让导入 app 的测试（含路由权限覆盖检查）直接 PermissionError。
+      ATTACHMENT_DIR: /tmp/itasset-attachments
 
     steps:
       - name: Checkout
@@ -111,6 +114,14 @@ jobs:
       - name: 业务流验收测试（写入数据）
         run: |
           python scripts/flow_test.py \
+            --base-url http://127.0.0.1:8000 \
+            --username "$ADMIN_INIT_USERNAME" \
+            --password "$ADMIN_INIT_PASSWORD"
+        working-directory: backend
+
+      - name: v3.1 生命周期与 AI 验收测试（写入数据）
+        run: |
+          python scripts/v31_flow_test.py \
             --base-url http://127.0.0.1:8000 \
             --username "$ADMIN_INIT_USERNAME" \
             --password "$ADMIN_INIT_PASSWORD"
