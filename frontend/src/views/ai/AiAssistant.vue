@@ -273,23 +273,41 @@
                 </div>
 
                 <div class="section-block">
-                  <div class="section-title">字段映射</div>
-                  <div class="table-wrap">
+                  <div class="section-title">
+                    字段映射
+                    <span class="section-label">可手工调整；调整后自动重新分析，无需重新上传</span>
+                  </div>
+                  <div class="table-wrap" v-loading="remapping">
                     <el-table :data="mappingRows" size="small" border class="mapping-table">
                       <el-table-column prop="header" label="源表头" min-width="160" show-overflow-tooltip />
-                      <el-table-column label="系统字段" min-width="200">
+                      <el-table-column label="系统字段" min-width="220">
                         <template #default="{ row }">
-                          <template v-if="row.mapped">
-                            <el-tag size="small" type="success" effect="plain">{{ row.fieldLabel }}</el-tag>
-                            <span class="field-key">{{ row.fieldKey }}</span>
-                          </template>
-                          <el-tag v-else size="small" type="info" effect="plain">未识别，已忽略</el-tag>
+                          <el-select
+                            v-model="mappingDraft[row.header]"
+                            size="small"
+                            style="width: 100%"
+                            :disabled="remapping"
+                            placeholder="不导入"
+                            @change="applyRemap"
+                          >
+                            <el-option label="不导入" value="" />
+                            <el-option
+                              v-for="field in fieldOptions"
+                              :key="field.key"
+                              :label="field.required ? `${field.label}（必填）` : field.label"
+                              :value="field.key"
+                              :disabled="isFieldTaken(field.key, row.header)"
+                            />
+                          </el-select>
+                          <div v-if="analysis.dropped?.[row.header]" class="field-note">
+                            {{ analysis.dropped[row.header] }}
+                          </div>
                         </template>
                       </el-table-column>
                     </el-table>
                   </div>
                   <div v-if="analysis.unmapped.length > 0" class="unmapped-row">
-                    <span class="section-label">未识别列（未识别，已忽略）：</span>
+                    <span class="section-label">未识别列（默认不导入，可在上表手工指定）：</span>
                     <el-tag
                       v-for="header in analysis.unmapped"
                       :key="`unmapped-${header}`"
@@ -299,6 +317,42 @@
                     >
                       {{ header }}
                     </el-tag>
+                  </div>
+                </div>
+
+                <div class="section-block">
+                  <div class="section-title">
+                    必填字段默认值
+                    <span class="section-label">单元格为空时使用；分类需能在系统中找到，否则该行会被跳过</span>
+                  </div>
+                  <div class="defaults-grid">
+                    <div v-for="field in requiredFields" :key="`default-${field.key}`" class="default-item">
+                      <span class="default-label">{{ field.label }}</span>
+                      <el-select
+                        v-if="field.key === 'categoryName'"
+                        v-model="defaultsDraft[field.key]"
+                        size="small"
+                        filterable
+                        allow-create
+                        clearable
+                        default-first-option
+                        :disabled="remapping"
+                        placeholder="选择或输入分类"
+                        style="width: 100%"
+                        @change="applyRemap"
+                      >
+                        <el-option v-for="name in categoryNames" :key="name" :label="name" :value="name" />
+                      </el-select>
+                      <el-input
+                        v-else
+                        v-model="defaultsDraft[field.key]"
+                        size="small"
+                        clearable
+                        :disabled="remapping"
+                        placeholder="留空表示不填默认值"
+                        @change="applyRemap"
+                      />
+                    </div>
                   </div>
                 </div>
 
@@ -363,16 +417,16 @@
                   <el-button
                     type="primary"
                     :loading="committing"
-                    :disabled="committing || analysis.stats.ready === 0"
+                    :disabled="committing || remapping || analysis.stats.ready === 0"
                     @click="commitImport"
                   >
                     导入有效行（{{ analysis.stats.ready }} 条）
                   </el-button>
-                  <el-button :disabled="committing" @click="resetImport">重新选择文件</el-button>
+                  <el-button :disabled="committing || remapping" @click="resetImport">重新选择文件</el-button>
                   <span class="import-hint">
                     {{
                       analysis.stats.ready === 0
-                        ? '当前没有「无错误且不重复」的有效行，请先修正文件后重新上传分析。'
+                        ? '当前没有「无错误且不重复」的有效行，请调整字段映射、填写必填字段默认值，或修正文件后重新上传分析。'
                         : '仅导入「无错误且不重复」的行；导入成功后不可撤销，分析结果 30 分钟内有效。'
                     }}
                   </span>
@@ -588,7 +642,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import dayjs from 'dayjs'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -615,6 +669,7 @@ import type {
   AISuggestion
 } from '@/api/ai'
 import { assetsApi } from '@/api/assets'
+import { categoriesApi } from '@/api/categories'
 import { usePermissions } from '@/composables/usePermissions'
 import {
   IMPORT_ACCEPT,
@@ -912,6 +967,40 @@ const analyzing = ref(false)
 const analysis = ref<AIImportAnalysis | null>(null)
 const committing = ref(false)
 const commitResult = ref<AIImportCommitResult | null>(null)
+/** 重新分析（调整映射 / 默认值）进行中 */
+const remapping = ref(false)
+/** 可编辑的映射草稿：源表头 -> 系统字段键（空串 = 不导入） */
+const mappingDraft = reactive<Record<string, string>>({})
+/** 必填字段默认值草稿：字段键 -> 文本 */
+const defaultsDraft = reactive<Record<string, string>>({})
+const categoryNames = ref<string[]>([])
+
+function syncDrafts(current: AIImportAnalysis) {
+  for (const key of Object.keys(mappingDraft)) delete mappingDraft[key]
+  for (const header of current.headers) {
+    mappingDraft[header] = current.mapping?.[header] || ''
+  }
+  for (const key of Object.keys(defaultsDraft)) delete defaultsDraft[key]
+  Object.assign(defaultsDraft, current.defaults || {})
+}
+
+async function loadCategoryNames() {
+  try {
+    const res = await categoriesApi.getTree()
+    const names: string[] = []
+    const walk = (nodes: any[]) => {
+      for (const node of nodes || []) {
+        if (node?.name) names.push(String(node.name))
+        if (node?.children?.length) walk(node.children)
+      }
+    }
+    walk((res.data as any) || [])
+    categoryNames.value = Array.from(new Set(names))
+  } catch {
+    // 无分类读取权限时仍可手工输入分类名
+    categoryNames.value = []
+  }
+}
 
 function handleFileChange(uploadFile: UploadFile) {
   const raw = uploadFile.raw
@@ -947,6 +1036,8 @@ async function runAnalyze() {
     uploadRef.value?.clearFiles()
     selectedFile.value = null
     analysis.value = res.data
+    syncDrafts(res.data)
+    loadCategoryNames()
   } catch {
     // 后端 detail（格式/大小/行数等）由 request 拦截器统一提示
   } finally {
@@ -958,11 +1049,38 @@ function resetImport() {
   analysis.value = null
   selectedFile.value = null
   uploadRef.value?.clearFiles()
+  for (const key of Object.keys(mappingDraft)) delete mappingDraft[key]
+  for (const key of Object.keys(defaultsDraft)) delete defaultsDraft[key]
 }
 
-/** 响应拦截器会把对象键里的 snake_case 改写为 camelCase，表头匹配做一次兜底 */
-function camelizeKey(text: string): string {
-  return text.replace(/_([a-z])/g, (_match, letter: string) => letter.toUpperCase())
+/** 按当前草稿重新分析（复用服务端缓存的源数据，不重新上传文件） */
+async function applyRemap() {
+  const current = analysis.value
+  if (!current || remapping.value) return
+  remapping.value = true
+  const mapping: Record<string, string | null> = {}
+  for (const header of current.headers) {
+    mapping[header] = mappingDraft[header] || null
+  }
+  const defaults: Record<string, string> = {}
+  for (const [key, value] of Object.entries(defaultsDraft)) {
+    const text = String(value || '').trim()
+    if (text) defaults[key] = text
+  }
+  try {
+    const res = await aiApi.remapImport({
+      analysisId: current.analysisId,
+      mapping,
+      defaults
+    })
+    analysis.value = res.data
+    syncDrafts(res.data)
+  } catch {
+    // 错误由 request 拦截器提示；草稿回滚到上一次成功的分析结果
+    if (analysis.value) syncDrafts(analysis.value)
+  } finally {
+    remapping.value = false
+  }
 }
 
 const importFieldLabels = computed<Record<string, string>>(() => {
@@ -977,25 +1095,20 @@ function importFieldLabel(key: string): string {
   return importFieldLabels.value[key] || key
 }
 
-function mappedFieldKey(header: string): string {
-  const mapping = analysis.value?.mapping || {}
-  if (Object.prototype.hasOwnProperty.call(mapping, header)) {
-    const direct = mapping[header]
-    if (typeof direct === 'string' && direct) return direct
-  }
-  const camelHeader = camelizeKey(header)
-  if (Object.prototype.hasOwnProperty.call(mapping, camelHeader)) {
-    const viaCamel = mapping[camelHeader]
-    if (typeof viaCamel === 'string' && viaCamel) return viaCamel
-  }
-  return ''
+const fieldOptions = computed(() => analysis.value?.fields || [])
+
+const requiredFields = computed(() => fieldOptions.value.filter(field => field.required))
+
+/** 同一系统字段只能被一列占用：其它列已选时禁用 */
+function isFieldTaken(key: string, header: string): boolean {
+  return Object.entries(mappingDraft).some(([other, value]) => value === key && other !== header)
 }
 
 const mappingRows = computed<{ header: string; fieldKey: string; fieldLabel: string; mapped: boolean }[]>(() => {
   const current = analysis.value
   if (!current) return []
   return current.headers.map(header => {
-    const fieldKey = mappedFieldKey(header)
+    const fieldKey = mappingDraft[header] || ''
     return {
       header,
       fieldKey,
@@ -1696,6 +1809,32 @@ watch([canAsk, canImport, canExport], () => {
   margin-left: 8px;
   font-size: 12px;
   color: var(--text-muted);
+}
+
+.field-note {
+  margin-top: 4px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--el-color-warning);
+}
+
+.defaults-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: var(--space-3);
+}
+
+.default-item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.default-label {
+  flex: 0 0 auto;
+  min-width: 72px;
+  font-size: 13px;
+  color: var(--text-secondary);
 }
 
 .unmapped-row {

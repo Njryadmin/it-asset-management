@@ -246,6 +246,7 @@ RULES: tuple[Rule, ...] = tuple(
         ("GET", f"{_P}/ai/suggestions", "ai:use"),
         ("GET", f"{_P}/ai/examples", "ai:use"),
         ("POST", f"{_P}/ai/import/analyze", "assets:import"),
+        ("POST", f"{_P}/ai/import/remap", "assets:import"),
         ("POST", f"{_P}/ai/import/commit", "assets:import"),
         ("POST", f"{_P}/ai/export/plan", "assets:export"),
         ("GET", f"{_P}/ai/config", "settings:read"),

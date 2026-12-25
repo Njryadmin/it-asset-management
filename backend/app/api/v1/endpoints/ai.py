@@ -45,6 +45,7 @@ from app.schemas.ai import (
     ImportAnalyzeResponse,
     ImportCommitRequest,
     ImportCommitResponse,
+    ImportRemapRequest,
 )
 from app.services.ai import advisor, export_plan, intent, llm, semantic, shaping
 from app.services.audit_service import log_action
@@ -316,6 +317,10 @@ async def analyze_import_file(
                     mapping[header] = key
             unmapped = [header for header in unmapped if header not in mapping]
 
+    # 值域校验：表头相似但列里的值不是该类型（"Purchase/Lease" → 购入日期）时取消自动映射
+    mapping, dropped = shaping.drop_invalid_mappings(sheet.rows, mapping)
+    unmapped = [header for header in sheet.headers if header not in mapping]
+
     master = await shaping.load_master_data(db, ctx)
     existing_codes, existing_serials = await shaping.load_existing_keys(db)
     analysis = shaping.analyze_sheet(
@@ -332,6 +337,10 @@ async def analyze_import_file(
         "headers": sheet.headers,
         "mapping": mapping,
         "unmapped": unmapped,
+        "dropped": dropped,
+        "defaults": {},
+        # 源数据也缓存下来：用户调整映射/默认值时无需重新上传文件
+        "sourceRows": [[row_number, values] for row_number, values in sheet.rows],
         "rows": analysis["rows"],
         "stats": analysis["stats"],
     }
@@ -359,6 +368,117 @@ async def analyze_import_file(
         "rows": analysis["rows"],
         "stats": analysis["stats"],
         "unmapped": unmapped,
+        "defaults": {},
+        "dropped": dropped,
+    }
+
+
+@router.post("/import/remap", response_model=ImportAnalyzeResponse)
+async def remap_import_analysis(
+    payload: ImportRemapRequest,
+    db: AsyncSession = Depends(get_db),
+    ctx: PermissionContext = Depends(get_permission_context),
+) -> dict[str, Any]:
+    """按用户调整后的映射与默认值重新分析（复用缓存里的源数据，不重新上传）。"""
+    client = await _redis_client()
+    if client is None:
+        raise HTTPException(
+            status_code=503, detail="分析结果暂存服务（Redis）不可用，请稍后重试"
+        )
+    cache_key = f"{_IMPORT_CACHE_PREFIX}{payload.analysis_id}"
+    try:
+        raw = await client.get(cache_key)
+    except Exception as exc:
+        logger.warning("读取导入分析缓存失败：%s", exc)
+        raise HTTPException(status_code=503, detail="读取分析结果失败，请稍后重试") from exc
+    if not raw:
+        raise HTTPException(
+            status_code=404, detail="分析结果不存在或已过期（有效期 30 分钟），请重新上传分析"
+        )
+    try:
+        cached = json.loads(raw)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(
+            status_code=404, detail="分析结果不存在或已过期（有效期 30 分钟），请重新上传分析"
+        ) from exc
+    if (
+        not isinstance(cached, dict)
+        or cached.get("userId") != ctx.user_id
+        or not isinstance(cached.get("sourceRows"), list)
+    ):
+        raise HTTPException(
+            status_code=404, detail="分析结果不存在或已过期（有效期 30 分钟），请重新上传分析"
+        )
+
+    headers: list[str] = [str(item) for item in (cached.get("headers") or [])]
+    header_set = set(headers)
+
+    mapping: dict[str, str] = {}
+    used: set[str] = set()
+    for header, field_key in payload.mapping.items():
+        if header not in header_set:
+            raise HTTPException(status_code=400, detail=f"未知的源表头：{header}")
+        key = (field_key or "").strip()
+        if not key:
+            continue  # 显式「不导入」
+        if key not in shaping.FIELD_BY_KEY:
+            raise HTTPException(status_code=400, detail=f"未知的系统字段：{key}")
+        if key in used:
+            raise HTTPException(
+                status_code=400,
+                detail=f"系统字段「{shaping.FIELD_BY_KEY[key]['label']}」被映射了多次",
+            )
+        used.add(key)
+        mapping[header] = key
+
+    defaults: dict[str, str] = {}
+    for field_key, value in payload.defaults.items():
+        if field_key not in shaping.FIELD_BY_KEY:
+            raise HTTPException(status_code=400, detail=f"未知的系统字段：{field_key}")
+        text = str(value or "").strip()
+        if text:
+            defaults[field_key] = text[:200]
+
+    source_rows: list[tuple[int, dict[str, Any]]] = [
+        (int(item[0]), dict(item[1] or {}))
+        for item in cached["sourceRows"]
+        if isinstance(item, (list, tuple)) and len(item) == 2
+    ]
+
+    master = await shaping.load_master_data(db, ctx)
+    existing_codes, existing_serials = await shaping.load_existing_keys(db)
+    analysis = shaping.analyze_sheet(
+        source_rows, mapping, master, existing_codes, existing_serials, defaults=defaults
+    )
+    unmapped = [header for header in headers if header not in mapping]
+
+    cached["mapping"] = mapping
+    cached["unmapped"] = unmapped
+    cached["defaults"] = defaults
+    cached["dropped"] = {}
+    cached["rows"] = analysis["rows"]
+    cached["stats"] = analysis["stats"]
+    try:
+        await client.setex(
+            cache_key,
+            _IMPORT_TTL_SECONDS,
+            json.dumps(cached, ensure_ascii=False),
+        )
+    except Exception as exc:
+        logger.warning("更新导入分析缓存失败：%s", exc)
+        raise HTTPException(status_code=503, detail="分析结果暂存失败，请稍后重试") from exc
+
+    return {
+        "analysisId": payload.analysis_id,
+        "sheet": cached.get("sheet") or "",
+        "headers": headers,
+        "mapping": mapping,
+        "fields": [dict(item) for item in shaping.FIELD_DEFINITIONS],
+        "rows": analysis["rows"],
+        "stats": analysis["stats"],
+        "unmapped": unmapped,
+        "defaults": defaults,
+        "dropped": {},
     }
 
 

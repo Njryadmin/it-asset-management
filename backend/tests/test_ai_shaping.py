@@ -480,12 +480,17 @@ def test_analyze_response_survives_camel_case_alias_round_trip():
         "rows": analysis["rows"],
         "stats": analysis["stats"],
         "unmapped": ["奇怪列"],
+        "defaults": {"categoryName": "笔记本电脑"},
+        "dropped": {"Purchase/Lease": "该列 193/193 个值不是有效的日期，已取消自动映射（可手工指定）"},
     }
     model = ImportAnalyzeResponse.model_validate(endpoint_payload)
     dumped = model.model_dump(by_alias=True)
     assert set(dumped) == {
         "analysisId", "sheet", "headers", "mapping", "fields", "rows", "stats", "unmapped",
+        "defaults", "dropped",
     }
+    assert dumped["defaults"] == {"categoryName": "笔记本电脑"}
+    assert "Purchase/Lease" in dumped["dropped"]
     assert dumped["mapping"] == {"资产编号": "assetCode", "名称": "name"}
     assert dumped["fields"][0] == {"key": "assetCode", "label": "资产编号", "required": True}
     row = dumped["rows"][0]
@@ -674,3 +679,75 @@ def test_export_plan_does_not_call_llm_when_rules_found_filters():
     )
     assert plan["supported"] is True
     assert plan["filters"] == {"departmentId": 7}
+
+
+# --------------------------------------------------------------------------- #
+# English headers, value-domain guard and defaults
+# --------------------------------------------------------------------------- #
+def test_map_headers_recognises_english_it_asset_columns():
+    headers = ["Computer Name", "Serial Number", "In Store", "Date Acquired", "User Department"]
+    mapping, unmapped = shaping.map_headers(headers)
+    assert mapping == {
+        "Computer Name": "name",
+        "Serial Number": "serialNumber",
+        "In Store": "status",
+        "Date Acquired": "purchaseDate",
+        "User Department": "departmentName",
+    }
+    assert unmapped == []
+
+
+def test_drop_invalid_mappings_removes_wrong_type_column():
+    rows = [
+        (2, {"Purchase/Lease": "Purchase", "Date Acquired": "2024/8/5"}),
+        (3, {"Purchase/Lease": "Lease", "Date Acquired": "2024/9/1"}),
+    ]
+    kept, dropped = shaping.drop_invalid_mappings(
+        rows, {"Purchase/Lease": "purchaseDate", "Date Acquired": "purchaseDate"}
+    )
+    assert kept == {"Date Acquired": "purchaseDate"}
+    assert "Purchase/Lease" in dropped
+    assert "日期" in dropped["Purchase/Lease"]
+
+
+def test_drop_invalid_mappings_keeps_valid_and_empty_columns():
+    rows = [
+        (2, {"购买日期": "2026-01-05", "状态": "在用", "购入价格": ""}),
+        (3, {"购买日期": "2026/2/1", "状态": "闲置", "购入价格": ""}),
+    ]
+    mapping = {"购买日期": "purchaseDate", "状态": "status", "购入价格": "purchasePrice"}
+    kept, dropped = shaping.drop_invalid_mappings(rows, mapping)
+    assert kept == mapping
+    assert dropped == {}
+
+
+def test_analyze_sheet_defaults_fill_missing_required_category():
+    rows = [
+        (2, {"资产编号": "IT-0001", "名称": "ThinkPad X1"}),
+        (3, {"资产编号": "IT-0002", "名称": "ThinkPad X2"}),
+    ]
+    mapping = {"资产编号": "assetCode", "名称": "name"}
+    without = shaping.analyze_sheet(rows, mapping, _master(), set(), set())
+    assert without["stats"]["errors"] == 2
+
+    with_default = shaping.analyze_sheet(
+        rows, mapping, _master(), set(), set(), defaults={"categoryName": "笔记本电脑"}
+    )
+    assert with_default["stats"] == {"total": 2, "ready": 2, "duplicates": 0, "errors": 0}
+    assert with_default["rows"][0]["normalized"]["categoryId"] == 1
+
+
+def test_analyze_sheet_defaults_do_not_override_existing_values():
+    rows = [(2, {"资产编号": "IT-0001", "名称": "ThinkPad X1", "分类": "打印机"})]
+    mapping = {"资产编号": "assetCode", "名称": "name", "分类": "categoryName"}
+    result = shaping.analyze_sheet(
+        rows, mapping, _master(), set(), set(), defaults={"categoryName": "笔记本电脑"}
+    )
+    assert result["rows"][0]["normalized"]["categoryId"] == 2
+
+
+def test_normalize_status_accepts_common_english_values():
+    assert shaping.normalize_status("In Use") == "in_use"
+    assert shaping.normalize_status("In Store") == "idle"
+    assert shaping.normalize_status("Broken") == "maintenance"
+    assert shaping.normalize_status("Disposed") == "scrapped"

@@ -23,7 +23,7 @@ import unicodedata
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
-from typing import Any
+from typing import Any, Callable
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -73,7 +73,10 @@ HEADER_SYNONYMS: dict[str, tuple[str, ...]] = {
         "资产编号", "资产编码", "资产号", "资产代码", "编号", "编码", "assetCode", "asset_code",
         "assetcode", "code", "asset id",
     ),
-    "name": ("名称", "资产名称", "设备名称", "物品名称", "品名", "name", "assetName", "asset_name"),
+    "name": (
+        "名称", "资产名称", "设备名称", "物品名称", "品名", "name", "assetName", "asset_name",
+        "computer name", "device name", "equipment name",
+    ),
     "serialNumber": (
         "序列号", "序列编号", "sn", "sn号", "sn码", "serialNumber", "serial_number", "serialnumber",
         "serial",
@@ -84,20 +87,21 @@ HEADER_SYNONYMS: dict[str, tuple[str, ...]] = {
     ),
     "supplierName": (
         "供应商名称", "供应商", "供应商名", "供货商", "供货单位", "厂商", "supplier", "supplierName",
-        "supplier_name",
+        "supplier_name", "vendor", "vendor name",
     ),
     "departmentName": (
         "部门名称", "部门", "部门名", "所属部门", "使用部门", "department", "departmentName",
-        "department_name",
+        "department_name", "user department", "department name",
     ),
     "assignedToName": (
         "使用人", "使用人姓名", "领用人", "责任人", "负责人", "持有人", "用户", "assignedTo",
-        "assigned_to", "assignedto", "user", "owner",
+        "assigned_to", "assignedto", "user", "owner", "latest user", "assigned user", "user name",
     ),
-    "status": ("状态", "资产状态", "status"),
+    "status": ("状态", "资产状态", "status", "asset status", "current status", "in store"),
     "purchaseDate": (
         "购入日期", "购买日期", "采购日期", "购置日期", "入账日期", "purchaseDate", "purchase_date",
-        "purchasedate", "buyDate",
+        "purchasedate", "buyDate", "purchase date", "date acquired", "acquired date",
+        "acquisition date", "date of acquisition",
     ),
     "purchasePrice": (
         "购入价格", "购买价格", "采购价格", "购入金额", "采购金额", "金额", "价格", "原值",
@@ -105,9 +109,12 @@ HEADER_SYNONYMS: dict[str, tuple[str, ...]] = {
     ),
     "warrantyExpireDate": (
         "保修期至", "保修到期日", "保修截止日期", "保修到期", "质保期至", "质保到期日", "保修期",
-        "warrantyExpireDate", "warranty_expire_date", "warranty",
+        "warrantyExpireDate", "warranty_expire_date", "warranty", "warranty expiry",
+        "warranty end date", "warranty expiration date",
     ),
-    "description": ("描述", "资产描述", "备注", "说明", "description", "remark"),
+    "description": (
+        "描述", "资产描述", "备注", "说明", "description", "remark", "remarks", "notes",
+    ),
     "specs": ("规格参数", "规格", "配置", "参数", "specs", "specification"),
     "region": ("地区", "区域", "所在地", "城市", "region"),
     "brand": ("品牌", "厂商品牌", "brand"),
@@ -325,12 +332,18 @@ def parse_money(raw: Any) -> Decimal:
 _STATUS_MAP: dict[str, str] = {
     "in_use": "in_use", "inuse": "in_use", "在用": "in_use", "使用中": "in_use",
     "已分配": "in_use", "已领用": "in_use", "领用中": "in_use",
+    "active": "in_use", "assigned": "in_use", "inservice": "in_use",
     "idle": "idle", "闲置": "idle", "空闲": "idle", "未使用": "idle", "库存": "idle",
+    "instock": "idle", "instore": "idle", "spare": "idle", "available": "idle",
+    "unassigned": "idle",
     "maintenance": "maintenance", "维修": "maintenance", "维修中": "maintenance",
     "报修": "maintenance", "送修": "maintenance", "维护中": "maintenance",
+    "broken": "maintenance", "repair": "maintenance", "underrepair": "maintenance",
+    "faulty": "maintenance", "damaged": "maintenance",
     "retired": "retired", "已退役": "retired", "退役": "retired", "停用": "retired",
-    "已停用": "retired",
+    "已停用": "retired", "decommissioned": "retired", "outofservice": "retired",
     "scrapped": "scrapped", "已报废": "scrapped", "报废": "scrapped", "已处置": "scrapped",
+    "disposed": "scrapped", "disposal": "scrapped", "writtenoff": "scrapped",
 }
 _IMPORTANCE_MAP: dict[str, str] = {
     "critical": "critical", "关键": "critical", "非常重要": "critical",
@@ -357,6 +370,87 @@ def normalize_importance(raw: Any) -> str | None:
 
 def normalize_depreciation_method(raw: Any) -> str | None:
     return _DEPRECIATION_METHOD_MAP.get(normalize_token(raw))
+
+
+# --------------------------------------------------------------------------- #
+# Value-domain guard for automatic mapping
+# --------------------------------------------------------------------------- #
+_VALUE_GUARD_SAMPLE = 200
+_VALUE_GUARD_MIN_RATIO = 0.6
+
+
+def _valid_date(raw: Any) -> bool:
+    try:
+        parse_date(raw)
+    except ValueError:
+        return False
+    return True
+
+
+def _valid_money(raw: Any) -> bool:
+    try:
+        parse_money(raw)
+    except ValueError:
+        return False
+    return True
+
+
+def _valid_years(raw: Any) -> bool:
+    text = clean_text(raw)
+    return text.isdigit() and 1 <= int(text) <= 50
+
+
+# 强格式字段：自动映射后必须用列里的实际值验证，否则表头相似就会误配
+# （例如 "Purchase/Lease" 会被相似度匹配成「购入日期」，值却是 Purchase / Lease）。
+_TYPED_FIELD_VALIDATORS: dict[str, tuple[Callable[[Any], bool], str]] = {
+    "purchaseDate": (_valid_date, "日期"),
+    "warrantyExpireDate": (_valid_date, "日期"),
+    "purchasePrice": (_valid_money, "金额"),
+    "salvageRate": (_valid_money, "数字"),
+    "depreciationYears": (_valid_years, "年限"),
+    "status": (lambda raw: normalize_status(raw) is not None, "状态"),
+    "importanceLevel": (lambda raw: normalize_importance(raw) is not None, "重要程度"),
+    "depreciationMethod": (
+        lambda raw: normalize_depreciation_method(raw) is not None,
+        "折旧方法",
+    ),
+}
+
+
+def drop_invalid_mappings(
+    source_rows: list[tuple[int, dict[str, Any]]],
+    mapping: dict[str, str],
+) -> tuple[dict[str, str], dict[str, str]]:
+    """Drop auto mappings whose column values cannot be the mapped type.
+
+    Returns ``(kept_mapping, dropped)`` where ``dropped`` maps the source header
+    to a human-readable reason. Only non-empty cells are judged; an entirely
+    empty column is kept (it cannot produce errors and the user may remap it).
+    """
+    kept: dict[str, str] = {}
+    dropped: dict[str, str] = {}
+    for header, field_key in mapping.items():
+        validator_entry = _TYPED_FIELD_VALIDATORS.get(field_key)
+        if validator_entry is None:
+            kept[header] = field_key
+            continue
+        validator, type_label = validator_entry
+        values = [
+            clean_text(raw.get(header, ""))
+            for _row_number, raw in source_rows[:_VALUE_GUARD_SAMPLE]
+        ]
+        values = [text for text in values if text]
+        if not values:
+            kept[header] = field_key
+            continue
+        invalid = sum(1 for text in values if not validator(text))
+        if invalid / len(values) >= _VALUE_GUARD_MIN_RATIO:
+            dropped[header] = (
+                f"该列 {invalid}/{len(values)} 个值不是有效的{type_label}，已取消自动映射（可手工指定）"
+            )
+        else:
+            kept[header] = field_key
+    return kept, dropped
 
 
 def match_master_name(raw: Any, choices: dict[str, int]) -> tuple[str | None, int | None]:
@@ -572,8 +666,13 @@ def analyze_sheet(
     master: MasterData,
     existing_codes: set[str],
     existing_serials: set[str],
+    defaults: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Normalise every row and flag errors / warnings / duplicates.
+
+    ``defaults`` supplies per-field fallback values (system field key -> text)
+    used whenever the row has no value for that field — e.g. a default category
+    for sheets that have no category column at all.
 
     Returns ``{"rows": [...], "stats": {...}}``. Row shape::
 
@@ -597,6 +696,11 @@ def analyze_sheet(
 
         for header, field_key in mapping.items():
             values[field_key] = raw_values.get(header, "")
+
+        if defaults:
+            for field_key, default_value in defaults.items():
+                if field_key in FIELD_BY_KEY and not clean_text(values.get(field_key)):
+                    values[field_key] = default_value
 
         def add(field_key: str, level: str, message: str) -> None:
             issues.append(_issue(field_key, level, message))

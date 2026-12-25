@@ -119,6 +119,19 @@ class ImportAnalyzeResponse(_CamelModel):
     rows: list[AiAnalyzedRow] = Field(default_factory=list)
     stats: AiImportStats = Field(default_factory=AiImportStats)
     unmapped: list[str] = Field(default_factory=list)
+    # 字段默认值（字段键 -> 文本），单元格为空时使用
+    defaults: dict[str, str] = Field(default_factory=dict)
+    # 自动映射被值域校验剔除的列：源表头 -> 原因
+    dropped: dict[str, str] = Field(default_factory=dict)
+
+
+class ImportRemapRequest(_CamelModel):
+    """按用户调整后的映射/默认值重新分析（复用已缓存的源数据，无需重新上传）。"""
+
+    analysis_id: str = Field(..., min_length=8, max_length=64)
+    # 源表头 -> 系统字段键；null 或空串表示「不导入」
+    mapping: dict[str, str | None] = Field(default_factory=dict)
+    defaults: dict[str, str] = Field(default_factory=dict)
 
 
 class ImportCommitRequest(_CamelModel):

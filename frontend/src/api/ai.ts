@@ -112,6 +112,17 @@ export interface AIImportAnalysis {
   rows: AIAnalyzedRow[]
   stats: AIImportStats
   unmapped: string[]
+  /** 字段默认值（字段键 -> 文本），单元格为空时使用 */
+  defaults: Record<string, string>
+  /** 自动映射被值域校验剔除的列：源表头 -> 原因 */
+  dropped: Record<string, string>
+}
+
+export interface AIImportRemapPayload {
+  analysisId: string
+  /** 源表头 -> 系统字段键；null 表示「不导入」 */
+  mapping: Record<string, string | null>
+  defaults: Record<string, string>
 }
 
 export interface AIImportCommitResult {
@@ -170,6 +181,11 @@ export const aiApi = {
       headers: { 'Content-Type': 'multipart/form-data' },
       timeout: 120000
     })
+  },
+
+  /** POST /ai/import/remap — 按调整后的映射/默认值重新分析（复用缓存，不重新上传），需要 assets:import */
+  remapImport(payload: AIImportRemapPayload) {
+    return request.post<AIImportAnalysis>('/ai/import/remap', payload, { timeout: 120000 })
   },
 
   /** POST /ai/import/commit — 需要 assets:import */
