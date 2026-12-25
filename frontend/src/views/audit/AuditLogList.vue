@@ -38,7 +38,21 @@
           style="width: 240px"
           @change="onDateChange"
         />
-        <el-input v-model="filterParams.biz_type" placeholder="资源类型" clearable style="width: 140px" @change="fetchLogs" />
+        <el-select
+          v-model="filterParams.biz_type"
+          placeholder="资源类型"
+          clearable
+          filterable
+          class="biz-type-select"
+          @change="onBizTypeFilterChange"
+        >
+          <el-option
+            v-for="opt in bizTypeOptions"
+            :key="opt.value"
+            :label="opt.label"
+            :value="opt.value"
+          />
+        </el-select>
         <el-button @click="resetFilters">重置</el-button>
         <el-button type="primary" @click="fetchLogs">查询</el-button>
       </div>
@@ -87,7 +101,11 @@
             <el-tag :type="actionTagType(row.action)" size="small">{{ actionLabel(row) }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="bizTypeLabel" label="资源类型" width="120" />
+        <el-table-column prop="bizType" label="资源类型" width="140">
+          <template #default="{ row }">
+            {{ bizTypeLabel(row) }}
+          </template>
+        </el-table-column>
         <el-table-column prop="bizId" label="资源ID" width="100">
           <template #default="{ row }">
             {{ row.bizId ?? '-' }}
@@ -146,15 +164,58 @@ const filterParams = reactive({
   page_size: 20
 })
 
+// 页签 → 后端实际写入的 audit_logs.biz_type（采购为复数 purchase_requests）
 const tabResourceTypeMap: Record<string, string> = {
   all: '',
   asset: 'assets',
-  purchase: 'purchase_request',
+  purchase: 'purchase_requests',
   user: 'users'
 }
 
+// 后端审计日志实际写入的全部 biz_type（endpoints/*.py、services/*.py 的 biz_type= 取值）
+const bizTypeLabels: Record<string, string> = {
+  assets: '资产',
+  purchase_requests: '采购申请',
+  users: '用户',
+  auth: '登录认证',
+  categories: '分类',
+  suppliers: '供应商',
+  departments: '部门',
+  asset_transfers: '资产转移',
+  asset_maintenance: '维保记录',
+  asset_disposals: '报废处置',
+  stocktakes: '盘点',
+  asset_attachments: '资产附件',
+  approval_flows: '审批流程',
+  depreciation_snapshots: '折旧快照',
+  notification_settings: '通知设置',
+  notification_test: '测试邮件',
+  settings: '系统设置',
+  ai: '智能助手'
+}
+
+const bizTypeOptions = Object.keys(bizTypeLabels).map((value) => ({
+  value,
+  label: `${bizTypeLabels[value]}（${value}）`
+}))
+
+function bizTypeLabel(row: AuditLogItem): string {
+  return row.bizTypeLabel || bizTypeLabels[row.bizType] || row.bizType || '-'
+}
+
 function onTabChange() {
-  filterParams.biz_type = tabResourceTypeMap[activeTab.value]
+  filterParams.biz_type = tabResourceTypeMap[activeTab.value] ?? ''
+  filterParams.page = 1
+  fetchLogs()
+}
+
+function onBizTypeFilterChange(val: string | undefined) {
+  if (!val) filterParams.biz_type = ''
+  // 与页签保持同步：命中有页签的类型则高亮该页签；其它类型不对应页签，取消高亮以免误导
+  const matched = Object.keys(tabResourceTypeMap).find(
+    (key) => key !== 'all' && tabResourceTypeMap[key] === val
+  )
+  activeTab.value = matched || (val ? '' : 'all')
   filterParams.page = 1
   fetchLogs()
 }
@@ -301,6 +362,10 @@ onMounted(() => {
   align-items: center;
 }
 
+.biz-type-select {
+  width: 190px;
+}
+
 .expand-content {
   padding: 12px 20px;
   display: flex;
@@ -351,6 +416,7 @@ onMounted(() => {
   .filter-bar { flex-direction: column; gap: 8px; }
   .filter-bar > * { width: 100%; }
   .filter-bar .el-select { width: 100%; }
+  .filter-bar .biz-type-select { width: 100%; }
   .filter-bar .el-date-editor { width: 100%; }
   .expand-content { flex-direction: column; gap: 12px; }
   .pagination-wrapper { justify-content: center; }

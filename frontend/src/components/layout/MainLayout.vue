@@ -21,101 +21,35 @@
       </div>
 
       <el-menu
-        :default-active="$route.path"
+        :default-active="activePath"
         router
         class="sidebar__menu"
         :collapse="false"
         :unique-opened="true"
         @select="onMenuSelect"
       >
-        <!-- 仪表盘 -->
-        <el-menu-item index="/">
-          <el-icon aria-hidden="true"><Odometer /></el-icon>
-          <span>仪表盘</span>
-        </el-menu-item>
+        <template v-for="group in visibleGroups" :key="group.key">
+          <!-- Single-entry groups stay flat -->
+          <el-menu-item v-if="group.items.length === 1" :index="group.items[0].path">
+            <el-icon aria-hidden="true"><component :is="group.items[0].icon" /></el-icon>
+            <span>{{ group.items[0].title }}</span>
+          </el-menu-item>
 
-        <!-- 资产管理（折叠） -->
-        <el-sub-menu v-if="hasAny(['assets:read', 'transfers:read', 'maintenance:read', 'depreciation:read', 'categories:read', 'departments:read', 'suppliers:read'])" index="/assets">
-          <template #title>
-            <el-icon aria-hidden="true"><Box /></el-icon>
-            <span>资产管理</span>
-          </template>
-          <el-menu-item v-if="has('assets:read')" index="/assets">
-            <el-icon aria-hidden="true"><Box /></el-icon>
-            <span>资产列表</span>
-          </el-menu-item>
-          <el-menu-item v-if="has('transfers:read')" index="/asset-transfers">
-            <el-icon aria-hidden="true"><RefreshRight /></el-icon>
-            <span>资产转移</span>
-          </el-menu-item>
-          <el-menu-item v-if="has('maintenance:read')" index="/maintenance">
-            <el-icon aria-hidden="true"><Tools /></el-icon>
-            <span>维保记录</span>
-          </el-menu-item>
-          <el-menu-item v-if="has('depreciation:read')" index="/depreciation">
-            <el-icon aria-hidden="true"><Wallet /></el-icon>
-            <span>折旧报表</span>
-          </el-menu-item>
-          <el-divider v-if="hasAny(['categories:read', 'departments:read', 'suppliers:read'])" style="margin: 8px 0" />
-          <el-menu-item v-if="has('categories:read')" index="/categories">
-            <el-icon aria-hidden="true"><Grid /></el-icon>
-            <span>分类管理</span>
-          </el-menu-item>
-          <el-menu-item v-if="has('departments:read')" index="/departments">
-            <el-icon aria-hidden="true"><OfficeBuilding /></el-icon>
-            <span>部门管理</span>
-          </el-menu-item>
-          <el-menu-item v-if="has('suppliers:read')" index="/suppliers">
-            <el-icon aria-hidden="true"><Shop /></el-icon>
-            <span>供应商管理</span>
-          </el-menu-item>
-        </el-sub-menu>
-
-        <!-- 采购管理 -->
-        <el-menu-item v-if="has('purchases:read')" index="/purchases">
-          <el-icon aria-hidden="true"><ShoppingCart /></el-icon>
-          <span>采购申请</span>
-        </el-menu-item>
-
-        <!-- 用户管理 -->
-        <el-menu-item v-if="has('users:read')" index="/users">
-          <el-icon aria-hidden="true"><User /></el-icon>
-          <span>用户管理</span>
-        </el-menu-item>
-
-        <!-- 审批管理（折叠） -->
-        <el-sub-menu v-if="has('approvals:read')" index="/approvals-group">
-          <template #title>
-            <el-icon aria-hidden="true"><DocumentChecked /></el-icon>
-            <span>审批管理</span>
-          </template>
-          <el-menu-item index="/approvals">
-            <el-icon aria-hidden="true"><Clock /></el-icon>
-            <span>待我审批</span>
-          </el-menu-item>
-          <el-menu-item v-if="has('approvals:config')" index="/approval-flows">
-            <el-icon aria-hidden="true"><Setting /></el-icon>
-            <span>流程配置</span>
-          </el-menu-item>
-        </el-sub-menu>
-
-        <!-- 审计日志 -->
-        <el-menu-item v-if="has('audit:read')" index="/audit">
-          <el-icon aria-hidden="true"><Histogram /></el-icon>
-          <span>审计日志</span>
-        </el-menu-item>
-
-        <!-- 报表中心 -->
-        <el-menu-item v-if="has('reports:read')" index="/reports">
-          <el-icon aria-hidden="true"><DataAnalysis /></el-icon>
-          <span>报表中心</span>
-        </el-menu-item>
-
-        <!-- 系统设置 -->
-        <el-menu-item v-if="has('settings:read')" index="/settings">
-          <el-icon aria-hidden="true"><Setting /></el-icon>
-          <span>系统设置</span>
-        </el-menu-item>
+          <el-sub-menu v-else :index="group.key">
+            <template #title>
+              <el-icon aria-hidden="true"><component :is="group.icon" /></el-icon>
+              <span>{{ group.title }}</span>
+            </template>
+            <el-menu-item
+              v-for="item in group.items"
+              :key="item.path"
+              :index="item.path"
+            >
+              <el-icon aria-hidden="true"><component :is="item.icon" /></el-icon>
+              <span>{{ item.title }}</span>
+            </el-menu-item>
+          </el-sub-menu>
+        </template>
       </el-menu>
 
       <div class="sidebar__footer">
@@ -126,24 +60,16 @@
     <!-- Main Area -->
     <el-container class="main-area">
 
-      <!-- Breadcrumb -->
-      <div class="breadcrumb-bar" v-if="$route.path !== '/'">
+      <!-- Breadcrumb (derived from route meta, no hardcoded path checks) -->
+      <div class="breadcrumb-bar" v-if="breadcrumbs.length > 1">
         <el-breadcrumb separator="/">
-          <el-breadcrumb-item :to="{ path: '/' }">首页</el-breadcrumb-item>
-          <el-breadcrumb-item v-if="$route.path.startsWith('/assets')">资产管理</el-breadcrumb-item>
-          <el-breadcrumb-item v-if="$route.path === '/assets'">资产列表</el-breadcrumb-item>
-          <el-breadcrumb-item v-if="$route.path === '/categories'">分类管理</el-breadcrumb-item>
-          <el-breadcrumb-item v-if="$route.path === '/departments'">部门管理</el-breadcrumb-item>
-          <el-breadcrumb-item v-if="$route.path === '/suppliers'">供应商管理</el-breadcrumb-item>
-          <el-breadcrumb-item v-if="$route.path === '/purchases'">采购申请</el-breadcrumb-item>
-          <el-breadcrumb-item v-if="$route.path === '/users'">用户管理</el-breadcrumb-item>
-          <el-breadcrumb-item v-if="$route.path === '/approvals' || $route.path === '/approvals-group'">审批管理</el-breadcrumb-item>
-          <el-breadcrumb-item v-if="$route.path === '/approval-flows'">流程配置</el-breadcrumb-item>
-          <el-breadcrumb-item v-if="$route.path === '/reports' || $route.path.startsWith('/reports/')">报表中心</el-breadcrumb-item>
-          <el-breadcrumb-item v-if="$route.path === '/depreciation'">折旧报表</el-breadcrumb-item>
-          <el-breadcrumb-item v-if="$route.path === '/asset-transfers'">资产转移</el-breadcrumb-item>
-          <el-breadcrumb-item v-if="$route.path === '/maintenance'">维保记录</el-breadcrumb-item>
-          <el-breadcrumb-item v-if="$route.path === '/settings'">系统设置</el-breadcrumb-item>
+          <el-breadcrumb-item
+            v-for="crumb in breadcrumbs"
+            :key="crumb.label"
+            :to="crumb.to"
+          >
+            {{ crumb.label }}
+          </el-breadcrumb-item>
         </el-breadcrumb>
       </div>
 
@@ -165,6 +91,17 @@
         </div>
 
         <div class="header__right">
+          <!-- Global search (Ctrl+K / Cmd+K) -->
+          <button
+            type="button"
+            class="theme-toggle"
+            @click="searchVisible = true"
+            title="全局搜索（Ctrl+K）"
+            aria-label="全局搜索"
+          >
+            <el-icon :size="18"><Search /></el-icon>
+          </button>
+
           <!-- Theme Toggle (Lobe Theme style) -->
           <button
             type="button"
@@ -190,6 +127,10 @@
             </button>
             <template #dropdown>
               <el-dropdown-menu>
+                <el-dropdown-item command="profile">
+                  <el-icon><User /></el-icon>
+                  个人资料与密码
+                </el-dropdown-item>
                 <el-dropdown-item v-if="has('settings:read')" command="settings">
                   <el-icon><Setting /></el-icon>
                   系统设置
@@ -214,54 +155,184 @@
       </el-main>
 
     </el-container>
+
+    <!-- 全局搜索对话框（el-dialog 自带 append-to-body，不会影响布局） -->
+    <GlobalSearch v-model:visible="searchVisible" />
   </el-container>
 </template>
 
 <script setup lang="ts">
 import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
+import type { Component } from 'vue'
 import { useAuthStore } from '@/stores/auth'
 import { usePermissions } from '@/composables/usePermissions'
 import { settingsApi } from '@/api/settings'
+import GlobalSearch from '@/components/common/GlobalSearch.vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Sunny, Moon, DocumentChecked, Histogram, DataAnalysis, RefreshRight, Wallet, Grid, OfficeBuilding, Clock, Setting, Tools } from '@element-plus/icons-vue'
+import {
+  Sunny, Moon, ArrowDown, SwitchButton, Search,
+  Odometer, Box, ShoppingCart, DocumentChecked, DataAnalysis, Grid, Setting, User,
+  Tools, RefreshRight, Wallet, Histogram, Clock, OfficeBuilding, Shop,
+  Bell, Cpu, Delete, Key, Checked
+} from '@element-plus/icons-vue'
+
+interface MenuItem {
+  path: string
+  title: string
+  icon: Component
+  permission?: string
+}
+
+interface MenuGroup {
+  key: string
+  title: string
+  icon: Component
+  items: MenuItem[]
+}
+
+/** Menu structure: 工作台 / 资产 / 采购 / 审批 / 洞察 / 主数据 / 系统 */
+const MENU_GROUPS: MenuGroup[] = [
+  {
+    key: 'workbench',
+    title: '工作台',
+    icon: Odometer,
+    items: [
+      { path: '/dashboard', title: '工作台', icon: Odometer }
+    ]
+  },
+  {
+    key: 'assets',
+    title: '资产',
+    icon: Box,
+    items: [
+      { path: '/assets', title: '资产台账', icon: Box, permission: 'assets:read' },
+      { path: '/asset-transfers', title: '领用与调拨', icon: RefreshRight, permission: 'transfers:read' },
+      { path: '/maintenance', title: '维保管理', icon: Tools, permission: 'maintenance:read' },
+      { path: '/stocktakes', title: '资产盘点', icon: Checked, permission: 'stocktakes:read' },
+      { path: '/disposals', title: '报废与处置', icon: Delete, permission: 'disposals:read' }
+    ]
+  },
+  {
+    key: 'purchase',
+    title: '采购',
+    icon: ShoppingCart,
+    items: [
+      { path: '/purchases', title: '采购申请与入库', icon: ShoppingCart, permission: 'purchases:read' }
+    ]
+  },
+  {
+    key: 'approval',
+    title: '审批',
+    icon: DocumentChecked,
+    items: [
+      { path: '/approvals', title: '审批中心', icon: Clock, permission: 'approvals:read' },
+      { path: '/approval-flows', title: '流程配置', icon: Setting, permission: 'approvals:config' }
+    ]
+  },
+  {
+    key: 'insight',
+    title: '洞察',
+    icon: DataAnalysis,
+    items: [
+      { path: '/reports', title: '报表中心', icon: DataAnalysis, permission: 'reports:read' },
+      { path: '/depreciation', title: '折旧管理', icon: Wallet, permission: 'depreciation:read' },
+      { path: '/reminders', title: '提醒中心', icon: Bell },
+      { path: '/ai', title: '智能助手', icon: Cpu, permission: 'ai:use' }
+    ]
+  },
+  {
+    key: 'master',
+    title: '主数据',
+    icon: Grid,
+    items: [
+      { path: '/categories', title: '资产分类', icon: Grid, permission: 'categories:read' },
+      { path: '/departments', title: '部门管理', icon: OfficeBuilding, permission: 'departments:read' },
+      { path: '/suppliers', title: '供应商管理', icon: Shop, permission: 'suppliers:read' }
+    ]
+  },
+  {
+    key: 'system',
+    title: '系统',
+    icon: Setting,
+    items: [
+      { path: '/users', title: '用户管理', icon: User, permission: 'users:read' },
+      { path: '/roles', title: '角色权限', icon: Key, permission: 'roles:read' },
+      { path: '/audit', title: '审计日志', icon: Histogram, permission: 'audit:read' },
+      { path: '/settings', title: '系统设置', icon: Setting, permission: 'settings:read' }
+    ]
+  }
+]
+
+/** Detail routes highlight their list entry in the sidebar */
+const ACTIVE_PATH_ALIASES: Array<[string, string]> = [
+  ['/assets/', '/assets'],
+  ['/stocktakes/', '/stocktakes'],
+  ['/approval-instances/', '/approvals']
+]
 
 const router = useRouter()
 const route = useRoute()
 const authStore = useAuthStore()
-const { has, hasAny } = usePermissions()
+const { has } = usePermissions()
 const sidebarVisible = ref(false)
+const searchVisible = ref(false)
 const loggingOut = ref(false)
 const siteLogo = ref('')
 const siteName = ref('')
-const appVersion = ref('v2.0.0')
+const appVersion = ref('v3.1.0')
 const currentTheme = ref((window as any).__getTheme?.() || 'default')
+
+// Global search shortcut: Ctrl+K / Cmd+K (ignored while typing in a field)
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false
+  const tag = target.tagName
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true
+  return target.isContentEditable
+}
+
+function onGlobalKeydown(event: KeyboardEvent) {
+  if (!(event.ctrlKey || event.metaKey) || event.altKey) return
+  if (event.key.toLowerCase() !== 'k') return
+  if (isEditableTarget(event.target)) return
+  event.preventDefault()
+  searchVisible.value = true
+}
 
 function toggleTheme() {
   ;(window as any).__toggleTheme?.()
   currentTheme.value = (window as any).__getTheme?.() || 'default'
 }
 
-const routeTitleMap: Record<string, string> = {
-  '/': '仪表盘',
-  '/assets': '资产列表',
-  '/assets/create': '新增资产',
-  '/maintenance': '维保记录',
-  '/categories': '分类管理',
-  '/departments': '部门管理',
-  '/suppliers': '供应商管理',
-  '/purchases': '采购管理',
-  '/users': '用户管理',
-  '/approvals': '审批管理',
-  '/audit': '审计日志',
-  '/asset-transfers': '资产转移记录',
-  '/reports': '报表中心',
-  '/depreciation': '折旧报表',
-  '/settings': '系统设置',
-}
+const visibleGroups = computed<MenuGroup[]>(() =>
+  MENU_GROUPS
+    .map(group => ({ ...group, items: group.items.filter(item => !item.permission || has(item.permission)) }))
+    .filter(group => group.items.length > 0)
+)
 
-const pageTitle = computed(() => {
-  return routeTitleMap[route.path] || 'IT资产管理系统'
+const activePath = computed(() => {
+  const path = route.path
+  for (const [prefix, target] of ACTIVE_PATH_ALIASES) {
+    if (path.startsWith(prefix) && path !== prefix) return target
+  }
+  return path
+})
+
+const pageTitle = computed(() => route.meta?.title || 'IT资产管理系统')
+
+const breadcrumbs = computed(() => {
+  const crumbs: Array<{ label: string; to?: { path: string } }> = [
+    { label: '首页', to: { path: '/dashboard' } }
+  ]
+  const group = route.meta?.group
+  const title = route.meta?.title
+  if (group && group !== title) {
+    crumbs.push({ label: group })
+  }
+  if (title) {
+    crumbs.push({ label: title })
+  }
+  return crumbs
 })
 
 function onMenuSelect() {
@@ -293,6 +364,8 @@ function handleCommand(command: string) {
     }).catch(() => {})
   } else if (command === 'settings') {
     router.push('/settings')
+  } else if (command === 'profile') {
+    router.push('/profile')
   }
 }
 
@@ -318,6 +391,7 @@ watch(sidebarVisible, (visible) => {
 onMounted(async () => {
   desktopQuery.addEventListener('change', onViewportChange)
   onViewportChange(desktopQuery)
+  window.addEventListener('keydown', onGlobalKeydown)
   if (authStore.token && !authStore.user) {
     authStore.fetchUser().catch(() => {})
   }
@@ -327,7 +401,7 @@ onMounted(async () => {
     const data = (res.data || {}) as any
     siteLogo.value = data.logoUrl || ''
     siteName.value = data.systemName || data.siteName || 'IT资产'
-    appVersion.value = data.version || 'v2.0.0'
+    appVersion.value = data.version || 'v3.1.0'
   } catch {
     // ignore — defaults stay
   }
@@ -335,6 +409,7 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   desktopQuery.removeEventListener('change', onViewportChange)
+  window.removeEventListener('keydown', onGlobalKeydown)
   document.body.style.overflow = ''
 })
 </script>
@@ -451,7 +526,7 @@ onBeforeUnmount(() => {
   font-weight: 500;
 }
 
-/* Sub-menu (资产管理) */
+/* Sub-menu */
 .sidebar__menu :deep(.el-sub-menu__title) {
   height: 48px;
   line-height: 48px;

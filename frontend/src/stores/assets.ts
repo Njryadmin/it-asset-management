@@ -21,7 +21,11 @@ export const useAssetStore = defineStore('assets', () => {
     category_id: undefined as number | undefined,
     status: '',
     department_id: undefined as number | undefined,
-    region: ''
+    region: '',
+    // 智能助手建议 / 提醒中心跳转带来的筛选条件
+    assigned_to: undefined as number | undefined,
+    missing: '',
+    idle_days: undefined as number | undefined
   })
 
   async function fetchAssets() {
@@ -74,7 +78,10 @@ export const useAssetStore = defineStore('assets', () => {
       category_id: undefined,
       status: '',
       department_id: undefined,
-      region: ''
+      region: '',
+      assigned_to: undefined,
+      missing: '',
+      idle_days: undefined
     }
   }
 

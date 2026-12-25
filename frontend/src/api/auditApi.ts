@@ -22,6 +22,8 @@ export const auditApi = {
     action?: string
     actor_id?: number
     biz_type?: string
+    /** 业务对象 ID（后端 GET /audit-logs 已支持按 biz_type + biz_id 精确过滤） */
+    biz_id?: number
     start_date?: string
     end_date?: string
     page?: number

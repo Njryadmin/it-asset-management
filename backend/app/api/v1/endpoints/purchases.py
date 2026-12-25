@@ -14,10 +14,18 @@ from app.core.rbac import (
     can_see_all_purchases,
     purchase_scope_condition,
 )
-from app.models.models import Category, PurchaseRequest, PurchaseRequestStatus, Supplier, User
+from app.models.models import (
+    Asset,
+    Category,
+    PurchaseRequest,
+    PurchaseRequestStatus,
+    Supplier,
+    User,
+)
 from app.models.system_settings import SystemSettings
 from app.schemas.schemas import (
     PurchaseActionRequest,
+    PurchaseAssetSummary,
     PurchaseRequestCreate,
     PurchaseRequestListResponse,
     PurchaseRequestResponse,
@@ -37,6 +45,10 @@ _PR_FIELDS = [
 
 def _to_response(pr: PurchaseRequest) -> PurchaseRequestResponse:
     return PurchaseRequestResponse.model_validate(pr)
+
+
+def _asset_summary(asset: Asset) -> PurchaseAssetSummary:
+    return PurchaseAssetSummary.model_validate(asset)
 
 
 async def _get_visible_or_404(
@@ -131,6 +143,31 @@ async def list_pending_requests(
         )
     ).scalars().all()
     return PurchaseRequestListResponse(total=total, items=[_to_response(r) for r in rows])
+
+
+@router.get("/{request_id}/assets", response_model=list[PurchaseAssetSummary])
+async def list_purchase_request_assets(
+    request_id: int,
+    db: AsyncSession = Depends(get_db),
+    ctx: PermissionContext = Depends(get_permission_context),
+) -> list[PurchaseAssetSummary]:
+    """该采购申请入库生成的资产（遵守采购可见范围，不可见即 404）。"""
+    stmt = select(PurchaseRequest).where(PurchaseRequest.id == request_id)
+    scope = purchase_scope_condition(ctx, PurchaseRequest)
+    if scope is not None:
+        stmt = stmt.where(scope)
+    pr = (await db.execute(stmt)).scalar_one_or_none()
+    if pr is None:
+        raise HTTPException(status_code=404, detail="采购申请不存在")
+
+    rows = (
+        await db.execute(
+            select(Asset)
+            .where(Asset.purchase_request_id == pr.id)
+            .order_by(Asset.id)
+        )
+    ).scalars().all()
+    return [_asset_summary(asset) for asset in rows]
 
 
 @router.get("/{request_id}", response_model=PurchaseRequestResponse)
@@ -279,7 +316,7 @@ async def mark_as_purchased(
     settings_row = await db.get(SystemSettings, 1)
     prefix = (settings_row.asset_code_prefix if settings_row else None) or "AST"
 
-    asset = await purchase_service.mark_purchased(
+    assets = await purchase_service.mark_purchased(
         db,
         pr,
         actor,
@@ -290,5 +327,5 @@ async def mark_as_purchased(
     await db.refresh(pr)
     return {
         "purchase_request": _to_response(pr),
-        "asset": {"id": asset.id, "asset_code": asset.asset_code, "name": asset.name},
+        "assets": [_asset_summary(asset) for asset in assets],
     }

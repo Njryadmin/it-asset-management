@@ -120,6 +120,11 @@ class Asset(Base):
     supplier_id = Column(Integer, ForeignKey("suppliers.id"), nullable=True, index=True)
     department_id = Column(Integer, ForeignKey("departments.id"), nullable=True, index=True)
     assigned_to = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
+    # Traceability: which purchase request created this asset (v3.1)
+    purchase_request_id = Column(
+        Integer, ForeignKey("purchase_requests.id"), nullable=True, index=True
+    )
+    assigned_at = Column(DateTime(timezone=True), nullable=True)
 
     status = Column(Enum(AssetStatus), default=AssetStatus.IDLE, nullable=False, index=True)
     purchase_date = Column(Date, nullable=True)
@@ -140,6 +145,8 @@ class Asset(Base):
     depreciation_method = Column(String(20), nullable=True)
     # percentage form: 5 means 5%
     salvage_rate = Column(Numeric(6, 2), nullable=True)
+    scrapped_at = Column(DateTime(timezone=True), nullable=True)
+    last_stocktake_at = Column(DateTime(timezone=True), nullable=True)
 
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), onupdate=func.now())
@@ -148,6 +155,7 @@ class Asset(Base):
     supplier = relationship("Supplier", back_populates="assets")
     department = relationship("Department", back_populates="assets")
     assigned_to_user = relationship("User", back_populates="assets")
+    purchase_request = relationship("PurchaseRequest")
 
 
 class PurchaseRequestStatus(str, enum.Enum):
@@ -206,6 +214,9 @@ class AssetTransferLog(Base):
     to_department_id = Column(Integer, ForeignKey("departments.id"), nullable=True)
     transfer_type = Column(String(50), nullable=False)  # assign/transfer/revoke
     reason = Column(Text, nullable=True)
+    # 领用/归还：预计归还日与实际归还时间（v3.1）
+    expected_return_date = Column(Date, nullable=True)
+    returned_at = Column(DateTime(timezone=True), nullable=True)
     operator_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 

@@ -58,6 +58,14 @@ export const settingsApi = {
   updateProfile(data: { email?: string; full_name?: string }) {
     return request.put('/settings/profile', data)
   },
+
+  /**
+   * Voluntary password change for the signed-in user.
+   * Returns a fresh access token — every other session is invalidated server-side.
+   */
+  changePassword(data: { old_password: string; new_password: string }) {
+    return request.put<{ accessToken: string; passwordChangeRequired: boolean }>('/settings/password', data)
+  },
   
   uploadLogo(file: File) {
     const formData = new FormData()

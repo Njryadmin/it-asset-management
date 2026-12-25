@@ -9,18 +9,24 @@ never exceed the purchase price. Errors are 404/422, never a 200 with an
 from __future__ import annotations
 
 import calendar
+import csv
+import io
+import re
 from datetime import date, datetime, timezone
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import or_, select
+from fastapi.responses import StreamingResponse
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.auth import get_current_active_user, get_permission_context
 from app.core.database import get_db
 from app.core.rbac import PermissionContext, asset_scope_condition, ensure_asset_visible
-from app.models import Asset, AssetStatus, User
+from app.models import Asset, AssetStatus, DepreciationSnapshot, User
+from app.schemas.schemas import DepreciationSnapshotRequest
+from app.services.audit_service import log_action
 
 router = APIRouter(prefix="/depreciation", tags=["资产折旧"])
 
@@ -214,6 +220,68 @@ def _resolve_method(value: str | None) -> str:
 
 
 # --------------------------------------------------------------------------- #
+# Monthly snapshots (v3.1)
+# --------------------------------------------------------------------------- #
+_PERIOD_RE = re.compile(r"^(\d{4})-(0[1-9]|1[0-2])$")
+_SNAPSHOT_CSV_HEADER = [
+    "期间", "资产编号", "资产名称", "购入原值", "累计折旧",
+    "账面价值", "折旧方法", "折旧年限", "残值率(%)", "生成时间",
+]
+
+
+def period_end(period: str) -> date:
+    """Validate `YYYY-MM` (422 otherwise) and return the last day of that month."""
+    matched = _PERIOD_RE.match(period or "")
+    if matched is None:
+        raise HTTPException(status_code=422, detail="期间格式应为 YYYY-MM")
+    year, month = int(matched.group(1)), int(matched.group(2))
+    return date(year, month, calendar.monthrange(year, month)[1])
+
+
+def _quantize(value: Decimal) -> Decimal:
+    return Decimal(value).quantize(_CENT, rounding=ROUND_HALF_UP)
+
+
+def build_snapshot_values(asset: Asset, as_of: date) -> dict:
+    """Frozen amounts for one asset at `as_of`, using the shared algorithm."""
+    years = _resolve_years(asset.depreciation_years)
+    method = _resolve_method(asset.depreciation_method)
+    salvage = _normalise_rate(asset.salvage_rate)
+    metrics = _depreciation_metrics(
+        asset.purchase_price, _as_date(asset.purchase_date), as_of, years, method, salvage
+    )
+    return {
+        "purchase_price": _quantize(metrics["original"]),
+        "accumulated": _quantize(metrics["accumulated"]),
+        "book_value": _quantize(metrics["current"]),
+        "method": method,
+        "years": years,
+        "salvage_rate": _quantize(salvage),
+    }
+
+
+def _snapshot_item(snapshot: DepreciationSnapshot, asset_name: str, asset_code: str) -> dict:
+    return {
+        "id": snapshot.id,
+        "assetId": snapshot.asset_id,
+        "assetCode": asset_code,
+        "assetName": asset_name,
+        "period": snapshot.period,
+        "purchasePrice": (
+            _money(snapshot.purchase_price) if snapshot.purchase_price is not None else None
+        ),
+        "accumulated": _money(snapshot.accumulated or Decimal("0")),
+        "bookValue": _money(snapshot.book_value or Decimal("0")),
+        "method": snapshot.method,
+        "years": snapshot.years,
+        "salvageRate": (
+            _money(snapshot.salvage_rate) if snapshot.salvage_rate is not None else None
+        ),
+        "computedAt": snapshot.computed_at.isoformat() if snapshot.computed_at else None,
+    }
+
+
+# --------------------------------------------------------------------------- #
 # Endpoints
 # --------------------------------------------------------------------------- #
 @router.get("/asset/{asset_id}")
@@ -356,4 +424,175 @@ async def list_depreciation(
                 else 0.0
             ),
         },
+    }
+
+
+@router.post("/snapshots")
+async def create_depreciation_snapshots(
+    payload: DepreciationSnapshotRequest,
+    db: AsyncSession = Depends(get_db),
+    actor: User = Depends(get_current_active_user),
+    ctx: PermissionContext = Depends(get_permission_context),
+) -> dict:
+    """冻结某一期间的折旧结果。
+
+    计算日 = 该期间最后一天；范围 = 未软删、status ∈ (in_use, idle)、有购入价的资产
+    （并限定在调用者的资产数据范围内）。同一资产+期间重复生成会覆盖（幂等）。
+    """
+    as_of = period_end(payload.period)
+
+    conditions = [Asset.purchase_price.isnot(None), Asset.status.in_(_ACTIVE_STATUSES)]
+    scope = await asset_scope_condition(db, ctx)
+    if scope is not None:
+        conditions.append(scope)
+    assets = (
+        await db.execute(select(Asset).where(*conditions).order_by(Asset.id))
+    ).scalars().all()
+
+    existing = {
+        row.asset_id: row
+        for row in (
+            await db.execute(
+                select(DepreciationSnapshot).where(DepreciationSnapshot.period == payload.period)
+            )
+        ).scalars().all()
+    }
+
+    now = datetime.now(timezone.utc)
+    total_book_value = Decimal("0")
+    for asset in assets:
+        values = build_snapshot_values(asset, as_of)
+        total_book_value += values["book_value"]
+        snapshot = existing.get(asset.id)
+        if snapshot is None:
+            snapshot = DepreciationSnapshot(asset_id=asset.id, period=payload.period)
+            db.add(snapshot)
+        snapshot.purchase_price = values["purchase_price"]
+        snapshot.accumulated = values["accumulated"]
+        snapshot.book_value = values["book_value"]
+        snapshot.method = values["method"]
+        snapshot.years = values["years"]
+        snapshot.salvage_rate = values["salvage_rate"]
+        snapshot.computed_at = now
+    await db.flush()
+
+    await log_action(
+        db,
+        biz_type="depreciation_snapshots",
+        biz_id=None,
+        action="GENERATE",
+        actor=actor,
+        after={
+            "period": payload.period,
+            "count": len(assets),
+            "total_book_value": str(_quantize(total_book_value)),
+        },
+        summary=(
+            f"生成 {payload.period} 折旧快照：{len(assets)} 条，"
+            f"账面价值合计 {_money(total_book_value):.2f}"
+        ),
+    )
+    await db.commit()
+    return {
+        "period": payload.period,
+        "count": len(assets),
+        "totalBookValue": _money(total_book_value),
+    }
+
+
+@router.get("/snapshots/export")
+async def export_depreciation_snapshots(
+    period: Optional[str] = Query(None, description="期间 YYYY-MM；不传则导出全部期间"),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_active_user),
+    ctx: PermissionContext = Depends(get_permission_context),
+) -> StreamingResponse:
+    """导出折旧快照 CSV（UTF-8 BOM，Excel 可直接打开）。"""
+    conditions = []
+    if period:
+        period_end(period)
+        conditions.append(DepreciationSnapshot.period == period)
+    scope = await asset_scope_condition(db, ctx)
+    if scope is not None:
+        conditions.append(scope)
+
+    rows = (
+        await db.execute(
+            select(DepreciationSnapshot, Asset.name, Asset.asset_code)
+            .join(Asset, Asset.id == DepreciationSnapshot.asset_id)
+            .where(*conditions)
+            .order_by(
+                DepreciationSnapshot.period.desc(), DepreciationSnapshot.asset_id
+            )
+        )
+    ).all()
+
+    buffer = io.StringIO()
+    writer = csv.writer(buffer)
+    writer.writerow(_SNAPSHOT_CSV_HEADER)
+    for snapshot, asset_name, asset_code in rows:
+        writer.writerow([
+            snapshot.period,
+            asset_code,
+            asset_name,
+            f"{_quantize(snapshot.purchase_price):.2f}" if snapshot.purchase_price is not None else "",
+            f"{_quantize(snapshot.accumulated or Decimal('0')):.2f}",
+            f"{_quantize(snapshot.book_value or Decimal('0')):.2f}",
+            snapshot.method or "",
+            snapshot.years or "",
+            f"{_quantize(snapshot.salvage_rate):.2f}" if snapshot.salvage_rate is not None else "",
+            snapshot.computed_at.isoformat() if snapshot.computed_at else "",
+        ])
+
+    filename = f"depreciation_snapshots_{period or 'all'}.csv"
+    return StreamingResponse(
+        iter(["\ufeff" + buffer.getvalue()]),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@router.get("/snapshots")
+async def list_depreciation_snapshots(
+    period: Optional[str] = Query(None, description="期间 YYYY-MM；不传则返回全部期间"),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_active_user),
+    ctx: PermissionContext = Depends(get_permission_context),
+) -> dict:
+    """分页查看折旧快照（附带资产名称/编码，遵守资产数据范围）。"""
+    conditions = []
+    if period:
+        period_end(period)
+        conditions.append(DepreciationSnapshot.period == period)
+    scope = await asset_scope_condition(db, ctx)
+    if scope is not None:
+        conditions.append(scope)
+
+    total = int(
+        await db.scalar(
+            select(func.count(DepreciationSnapshot.id))
+            .join(Asset, Asset.id == DepreciationSnapshot.asset_id)
+            .where(*conditions)
+        )
+        or 0
+    )
+    rows = (
+        await db.execute(
+            select(DepreciationSnapshot, Asset.name, Asset.asset_code)
+            .join(Asset, Asset.id == DepreciationSnapshot.asset_id)
+            .where(*conditions)
+            .order_by(DepreciationSnapshot.period.desc(), DepreciationSnapshot.asset_id)
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+        )
+    ).all()
+
+    return {
+        "total": total,
+        "items": [
+            _snapshot_item(snapshot, asset_name, asset_code)
+            for snapshot, asset_name, asset_code in rows
+        ],
     }

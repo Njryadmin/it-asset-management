@@ -1,595 +1,1062 @@
 <template>
-  <div class="dashboard">
-    <div v-if="settings.announcement_enabled && settings.announcement" class="announcement-bar">
-      <div class="announcement-inner">
-        <span class="announcement-icon">📢</span>
-        <span class="announcement-text">{{ settings.announcement }}&nbsp;&nbsp;&nbsp;&nbsp;{{ settings.announcement }}</span>
+  <div class="workbench page-container">
+    <div class="wb-head">
+      <div class="wb-head__main">
+        <h1 class="wb-title">工作台</h1>
+        <p class="wb-sub">{{ greeting }}，{{ displayName }} · {{ todayText }}</p>
       </div>
+      <el-button :icon="RefreshRight" :loading="refreshing" @click="refreshAll">刷新</el-button>
     </div>
-    <div class="brand-header anim-fade-in-up">
-      <div class="brand-header__left">
-        <div v-if="settings.faviconUrl" class="brand-header__logo">
-          <img :src="settings.faviconUrl" :alt="settings.systemName" class="brand-header__logo-img" />
-        </div>
-        <div v-else class="brand-header__icon">💻</div>
-        <div class="brand-header__info">
-          <div class="brand-header__name">仪表盘</div>
-          <div class="brand-header__sub">{{ greetingText }} · {{ currentWeekday }}</div>
-        </div>
-      </div>
-      <div class="brand-header__right">
-        <div class="brand-header__date">{{ currentDate }}</div>
-        <div class="brand-header__time">{{ currentTime }}</div>
-      </div>
-      <div class="brand-header__orb"></div>
-    </div>
-    <el-row :gutter="14" class="stats-grid anim-stagger">
-      <el-col :xs="12" :sm="8" :md="4">
-        <div class="stat-card" @click="$router.push('/assets')">
-          <div class="stat-card__icon stat-card__icon--primary"><el-icon><Box /></el-icon></div>
-          <div class="stat-card__body">
-            <div class="stat-card__value">{{ stats.totalAssets || 0 }}</div>
-            <div class="stat-card__label">资产总数</div>
-          </div>
-          <div class="stat-card__arrow"><el-icon><ArrowRight /></el-icon></div>
-        </div>
-      </el-col>
-      <el-col :xs="12" :sm="8" :md="4">
-        <div class="stat-card" @click="$router.push('/categories')">
-          <div class="stat-card__icon stat-card__icon--info"><el-icon><Grid /></el-icon></div>
-          <div class="stat-card__body">
-            <div class="stat-card__value">{{ stats.totalCategories || 0 }}</div>
-            <div class="stat-card__label">资产分类</div>
-          </div>
-          <div class="stat-card__arrow"><el-icon><ArrowRight /></el-icon></div>
-        </div>
-      </el-col>
-      <el-col :xs="12" :sm="8" :md="4">
-        <div class="stat-card" @click="$router.push('/departments')">
-          <div class="stat-card__icon stat-card__icon--success"><el-icon><OfficeBuilding /></el-icon></div>
-          <div class="stat-card__body">
-            <div class="stat-card__value">{{ stats.totalDepartments || 0 }}</div>
-            <div class="stat-card__label">部门</div>
-          </div>
-          <div class="stat-card__arrow"><el-icon><ArrowRight /></el-icon></div>
-        </div>
-      </el-col>
-      <el-col :xs="12" :sm="8" :md="4">
-        <div class="stat-card">
-          <div class="stat-card__icon stat-card__icon--warning"><el-icon><Bottom /></el-icon></div>
-          <div class="stat-card__body">
-            <div class="stat-card__value">—</div>
-            <div class="stat-card__label">今日入库</div>
-          </div>
-        </div>
-      </el-col>
-      <el-col v-if="canViewReminders" :xs="12" :sm="8" :md="4">
-        <div class="stat-card" @click="showReminderDialog = true">
-          <div class="stat-card__icon stat-card__icon--danger"><el-icon><Clock /></el-icon></div>
-          <div class="stat-card__body">
-            <div class="stat-card__value">{{ reminderStats.warrantyExpiring7Days || 0 }}</div>
-            <div class="stat-card__label">7天内到期</div>
-          </div>
-          <div class="stat-card__arrow"><el-icon><ArrowRight /></el-icon></div>
-        </div>
-      </el-col>
-      <el-col v-if="canViewReminders" :xs="12" :sm="8" :md="4">
-        <div class="stat-card" @click="showReminderDialog = true">
-          <div class="stat-card__icon stat-card__icon--warning2"><el-icon><Warning /></el-icon></div>
-          <div class="stat-card__body">
-            <div class="stat-card__value">{{ reminderStats.maintenanceDue30Days || 0 }}</div>
-            <div class="stat-card__label">30天维保</div>
-          </div>
-          <div class="stat-card__arrow"><el-icon><ArrowRight /></el-icon></div>
-        </div>
-      </el-col>
-    </el-row>
 
-    <el-row v-if="canViewDepreciation" :gutter="12" class="depreciation-row anim-stagger" style="animation-delay: 0.1s">
-      <el-col :xs="12" :sm="6">
-        <div class="mini-card">
-          <div class="mini-card__label">总原值</div>
-          <div class="mini-card__value">{{ fmtMoney(depreciationSummary.totalOriginalValue) }}</div>
+    <!-- ── 顶部 KPI ── -->
+    <section v-if="canViewAssets" class="kpi-grid" aria-label="资产概览">
+      <template v-if="statsLoading && !statsReady">
+        <div v-for="n in 4" :key="`kpi-sk-${n}`" class="kpi-card kpi-card--skeleton">
+          <el-skeleton animated :rows="1" />
         </div>
-      </el-col>
-      <el-col :xs="12" :sm="6">
-        <div class="mini-card">
-          <div class="mini-card__label">总净值</div>
-          <div class="mini-card__value">{{ fmtMoney(depreciationSummary.totalCurrentValue) }}</div>
+      </template>
+      <template v-else-if="statsError && !statsReady">
+        <div class="kpi-card kpi-card--error">
+          <span class="state-text">资产概览加载失败</span>
+          <el-button type="primary" link :loading="statsLoading" @click="loadStats">重试</el-button>
         </div>
-      </el-col>
-      <el-col :xs="12" :sm="6">
-        <div class="mini-card">
-          <div class="mini-card__label">总折旧</div>
-          <div class="mini-card__value">{{ fmtMoney(depreciationSummary.totalAccumulatedDepreciation) }}</div>
+      </template>
+      <template v-else>
+        <div
+          class="kpi-card kpi-card--link"
+          role="button"
+          tabindex="0"
+          @click="go('/assets')"
+          @keydown.enter.prevent="go('/assets')"
+        >
+          <div class="kpi-card__icon kpi-card__icon--primary"><el-icon><Box /></el-icon></div>
+          <div class="kpi-card__body">
+            <div class="kpi-card__value">{{ totalAssets }}</div>
+            <div class="kpi-card__label">总资产</div>
+          </div>
         </div>
-      </el-col>
-      <el-col :xs="12" :sm="6">
-        <div class="mini-card">
-          <div class="mini-card__label">折旧率</div>
-          <div class="mini-card__value">{{ depreciationSummary.totalDepreciationRate }}%</div>
+        <div class="kpi-card">
+          <div class="kpi-card__icon kpi-card__icon--success"><el-icon><Checked /></el-icon></div>
+          <div class="kpi-card__body">
+            <div class="kpi-card__value">{{ inUseCount }}</div>
+            <div class="kpi-card__label">在用</div>
+          </div>
         </div>
-      </el-col>
-    </el-row>
+        <div class="kpi-card">
+          <div class="kpi-card__icon kpi-card__icon--muted"><el-icon><Clock /></el-icon></div>
+          <div class="kpi-card__body">
+            <div class="kpi-card__value">{{ idleCount }}</div>
+            <div class="kpi-card__label">闲置</div>
+          </div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-card__icon kpi-card__icon--warning"><el-icon><Tools /></el-icon></div>
+          <div class="kpi-card__body">
+            <div class="kpi-card__value">{{ maintenanceCount }}</div>
+            <div class="kpi-card__label">维保中</div>
+          </div>
+        </div>
+      </template>
+    </section>
 
-    <!-- Reminder Dialog -->
-    <el-dialog v-if="canViewReminders" v-model="showReminderDialog" title="⚠️ 维保提醒" width="min(92vw, 700px)">
-      <el-tabs>
-        <el-tab-pane label="即将到期">
-          <el-empty v-if="warrantyExpiring.length === 0" description="暂无即将到期的资产" />
-          <el-table v-else :data="warrantyExpiring" stripe size="small">
-            <el-table-column prop="name" label="资产名称" min-width="120" />
-            <el-table-column prop="assetCode" label="资产编号" width="120" />
-            <el-table-column prop="daysRemaining" label="剩余天数" width="80">
-              <template #default="{ row }">
-                <el-tag :type="row.daysRemaining <= 7 ? 'danger' : 'warning'" size="small">
-                  {{ row.daysRemaining }}天
-                </el-tag>
-              </template>
-            </el-table-column>
-            <el-table-column prop="warrantyExpireDate" label="到期日期" width="110">
-              <template #default="{ row }">
-                {{ row.warrantyExpireDate }}
-              </template>
-            </el-table-column>
-          </el-table>
-        </el-tab-pane>
-        <el-tab-pane label="维保提醒">
-          <el-empty v-if="maintenanceDue.length === 0" description="暂无维保提醒" />
-          <el-table v-else :data="maintenanceDue" stripe size="small">
-            <el-table-column prop="name" label="资产名称" min-width="120" />
-            <el-table-column prop="assetCode" label="资产编号" width="120" />
-            <el-table-column prop="maintenanceType" label="维保类型" width="100" />
-            <el-table-column prop="daysRemaining" label="剩余天数" width="80">
-              <template #default="{ row }">
-                <el-tag :type="row.daysRemaining <= 7 ? 'danger' : 'warning'" size="small">
-                  {{ row.daysRemaining }}天
-                </el-tag>
-              </template>
-            </el-table-column>
-            <el-table-column prop="nextMaintenanceDate" label="维保日期" width="110" />
-          </el-table>
-        </el-tab-pane>
-      </el-tabs>
-    </el-dialog>
-
-    <el-row :gutter="14" class="content-row">
-      <el-col :xs="24" :md="14">
-        <div class="panel anim-fade-in-up" style="animation-delay:80ms">
-          <div class="panel__header">
-            <span class="panel__title">📊 资产状态分布</span>
-            <span class="panel__badge">共 {{ stats.totalAssets || 0 }} 项</span>
-          </div>
-          <div class="panel__body status-ring-layout">
-            <div class="ring-chart-wrap">
-              <svg viewBox="0 0 220 220" class="ring-svg">
-                <circle cx="110" cy="110" r="82" fill="none" stroke="var(--border)" stroke-width="18" />
-                <circle v-for="(seg, i) in donutSegments" :key="seg.key" cx="110" cy="110" r="82" fill="none"
-                  :stroke="seg.color" stroke-width="18" :stroke-dasharray="seg.dashArray" :stroke-dashoffset="seg.dashOffset"
-                  stroke-linecap="butt" class="ring-seg" :style="{ animationDelay: i * 100 + 'ms' }" />
-              </svg>
-              <div class="ring-core">
-                <span class="ring-core__pct">{{ overallUsagePct }}%</span>
-                <span class="ring-core__sub">使用率</span>
-              </div>
-            </div>
-            <div class="ring-legend">
-              <div v-for="item in statusCardItems" :key="item.key" class="ring-legend__item">
-                <div class="ring-legend__top">
-                  <span class="ring-legend__dot" :style="{ background: item.color }"></span>
-                  <span class="ring-legend__name">{{ item.label }}</span>
-                  <span class="ring-legend__count" :style="{ color: item.color }">{{ item.count }}</span>
-                </div>
-                <div class="ring-legend__track">
-                  <div class="ring-legend__fill" :style="{ width: item.pct + '%', background: item.color }"></div>
-                </div>
-              </div>
-              <el-empty v-if="!hasStatusData" description="暂无数据" :image-size="50" />
-            </div>
-          </div>
-        </div>
-        
-        <div class="panel anim-fade-in-up" style="animation-delay:200ms">
-          <div class="panel__header">
-            <span class="panel__title">🕐 最近添加的资产</span>
-            <el-button size="small" type="primary" plain @click="$router.push('/assets')">全部资产</el-button>
-          </div>
-          <div class="panel__body" style="padding:0">
-            <div v-if="stats.recentAssets?.length" class="recent-table-wrap">
-              <el-table :data="stats.recentAssets" class="recent-table">
-              <el-table-column prop="name" label="资产名称" min-width="150" show-overflow-tooltip />
-              <el-table-column prop="assetCode" label="编号" width="130">
-                <template #default="{ row }"><span class="asset-code">{{ row.assetCode || '—' }}</span></template>
-              </el-table-column>
-              <el-table-column prop="status" label="状态" width="95">
-                <template #default="{ row }">
-                  <el-tag size="small" :type="statusTagType(row.status)" effect="light" round>{{ statusLabel(row.status) }}</el-tag>
-                </template>
-              </el-table-column>
-              <el-table-column prop="purchasePrice" label="价格" width="110">
-                <template #default="{ row }"><span class="price-text">{{ row.purchasePrice ? '¥' + Number(row.purchasePrice).toLocaleString() : '—' }}</span></template>
-              </el-table-column>
-              <el-table-column prop="createdAt" label="添加时间" width="155">
-                <template #default="{ row }"><span class="date-text">{{ formatDate(row.createdAt) }}</span></template>
-              </el-table-column>
-              <el-table-column label="操作" min-width="80" fixed="right">
-                <template #default="{ row }">
-                  <span class="action-link" @click="$router.push('/assets/' + row.id + '/edit')">
-                    <el-icon><View /></el-icon>
-                    <span>详情</span>
-                  </span>
-                </template>
-              </el-table-column>
-            </el-table>
-            </div>
-            <el-empty v-else description="暂无资产记录" :image-size="60">
-              <el-button type="primary" @click="$router.push('/assets/create')">立即添加</el-button>
-            </el-empty>
-          </div>
-        </div>
-      </el-col>
-      <el-col :xs="24" :md="10">
-        <div class="panel panel--accent anim-fade-in-up" style="animation-delay:110ms">
-          <div class="panel__header">
-            <span class="panel__title">⏳ 待审批采购</span>
-            <span v-if="stats.pendingPurchaseRequests?.length" class="panel__badge panel__badge--danger">{{ stats.pendingPurchaseRequests.length }}</span>
+    <div class="wb-grid">
+      <!-- ── 左列 ── -->
+      <div class="wb-col">
+        <!-- 待我审批 -->
+        <section v-if="canActApprovals" class="panel">
+          <div class="panel__head">
+            <h2 class="panel__title">
+              <el-icon><Document /></el-icon>
+              待我审批
+              <span v-if="pendingTotal > 0" class="count-badge">{{ pendingTotal }}</span>
+            </h2>
+            <el-button v-if="canOpenApproval" type="primary" link @click="go('/approvals')">查看全部</el-button>
           </div>
           <div class="panel__body">
-            <div v-if="stats.pendingPurchaseRequests?.length" class="purchase-list">
-              <div v-for="req in stats.pendingPurchaseRequests.slice(0, 8)" :key="req.id" class="purchase-item">
-                <div class="purchase-item__left">
-                  <div class="purchase-item__icon"><el-icon><Document /></el-icon></div>
-                  <div class="purchase-item__info">
-                    <span class="purchase-item__title">{{ req.title }}</span>
-                    <span class="purchase-item__meta">数量 × {{ req.quantity }}<span v-if="req.estimatedPrice"> · ¥{{ req.estimatedPrice.toLocaleString() }}</span></span>
+            <el-skeleton v-if="pendingLoading && !pendingReady" :rows="3" animated />
+            <div v-else-if="pendingError && !pendingReady" class="state-block">
+              <span class="state-text">待办加载失败</span>
+              <el-button type="primary" link :loading="pendingLoading" @click="loadPending">重试</el-button>
+            </div>
+            <el-empty v-else-if="pendingItems.length === 0" description="暂无待我审批的事项" :image-size="60" />
+            <ul v-else class="item-list">
+              <li
+                v-for="item in pendingItems"
+                :key="item.id"
+                class="item"
+                :class="{ 'item--clickable': canOpenApproval }"
+                @click="goApproval(item)"
+              >
+                <div class="item__main">
+                  <div class="item__title">{{ approvalTitle(item) }}</div>
+                  <div class="item__meta">
+                    <el-tag size="small" type="info" effect="plain">{{ bizTypeLabel(item.bizType) }}</el-tag>
+                    <span>提交人：{{ item.applicantName || '—' }}</span>
+                    <span>{{ formatDateTime(item.createdAt) }}</span>
                   </div>
                 </div>
-                <div class="purchase-item__right">
-                  <el-tag size="small" type="warning" effect="light" round>待审批</el-tag>
-                  <span class="purchase-item__date">{{ formatDateShort(req.createdAt) }}</span>
-                </div>
-              </div>
-              <div class="purchase-footer">
-                <el-button size="small" type="primary" plain @click="$router.push('/purchases')">查看全部</el-button>
-              </div>
+                <el-icon v-if="canOpenApproval" class="item__arrow"><ArrowRight /></el-icon>
+              </li>
+            </ul>
+            <div v-if="pendingReady && pendingTotal > pendingItems.length" class="panel__foot">
+              仅显示最新 {{ pendingItems.length }} 条，共 {{ pendingTotal }} 条
             </div>
-            <el-empty v-else description="暂无待审批申请" :image-size="50">
-              <template #image><el-icon :size="44" color="var(--border)"><Document /></el-icon></template>
-            </el-empty>
           </div>
-        </div>
-        <div class="panel anim-fade-in-up" style="animation-delay:170ms">
-          <div class="panel__header"><span class="panel__title">⚡ 快捷操作</span></div>
+        </section>
+
+        <!-- 我的申请 -->
+        <section class="panel">
+          <div class="panel__head">
+            <h2 class="panel__title">
+              <el-icon><Document /></el-icon>
+              我的申请
+              <span v-if="myAppsTotal > 0" class="count-badge count-badge--muted">{{ myAppsTotal }}</span>
+            </h2>
+            <el-button v-if="canOpenApproval" type="primary" link @click="go('/approvals')">查看全部</el-button>
+          </div>
           <div class="panel__body">
-            <div class="quick-actions">
-              <div v-if="has('assets:write')" class="quick-action" role="button" tabindex="0" @click="$router.push('/assets/create')" @keydown.enter.prevent="$router.push('/assets/create')">
-                <div class="quick-action__icon quick-action__icon--primary"><el-icon><Plus /></el-icon></div>
-                <span class="quick-action__label">添加资产</span>
-              </div>
-              <div v-if="has('purchases:read')" class="quick-action" role="button" tabindex="0" @click="$router.push('/purchases')" @keydown.enter.prevent="$router.push('/purchases')">
-                <div class="quick-action__icon quick-action__icon--warning"><el-icon><ShoppingCart /></el-icon></div>
-                <span class="quick-action__label">采购申请</span>
-              </div>
-              <div v-if="has('categories:read')" class="quick-action" role="button" tabindex="0" @click="$router.push('/categories')" @keydown.enter.prevent="$router.push('/categories')">
-                <div class="quick-action__icon quick-action__icon--info"><el-icon><Grid /></el-icon></div>
-                <span class="quick-action__label">资产分类</span>
-              </div>
-              <div v-if="canViewDepreciation" class="quick-action" role="button" tabindex="0" @click="$router.push('/depreciation')" @keydown.enter.prevent="$router.push('/depreciation')">
-                <div class="quick-action__icon quick-action__icon--success"><el-icon><TrendCharts /></el-icon></div>
-                <span class="quick-action__label">折旧报表</span>
-              </div>
-              <div v-if="has('transfers:read')" class="quick-action" role="button" tabindex="0" @click="$router.push('/asset-transfers')" @keydown.enter.prevent="$router.push('/asset-transfers')">
-                <div class="quick-action__icon quick-action__icon--purple"><el-icon><RefreshRight /></el-icon></div>
-                <span class="quick-action__label">资产转移</span>
-              </div>
-              <div v-if="has('settings:read')" class="quick-action" role="button" tabindex="0" @click="$router.push('/settings')" @keydown.enter.prevent="$router.push('/settings')">
-                <div class="quick-action__icon quick-action__icon--muted"><el-icon><Setting /></el-icon></div>
-                <span class="quick-action__label">系统设置</span>
-              </div>
+            <div v-if="!canOpenApproval" class="panel__note">当前账号无审批详情查看权限（approvals:read），仅显示申请状态。</div>
+            <el-skeleton v-if="myAppsLoading && !myAppsReady" :rows="3" animated />
+            <div v-else-if="myAppsError && !myAppsReady" class="state-block">
+              <span class="state-text">申请记录加载失败</span>
+              <el-button type="primary" link :loading="myAppsLoading" @click="loadMyApplications">重试</el-button>
+            </div>
+            <el-empty v-else-if="myAppsItems.length === 0" description="暂无我提交的申请" :image-size="60" />
+            <ul v-else class="item-list">
+              <li
+                v-for="item in myAppsItems"
+                :key="item.id"
+                class="item"
+                :class="{ 'item--clickable': canOpenApproval }"
+                @click="goApproval(item)"
+              >
+                <div class="item__main">
+                  <div class="item__title">{{ approvalTitle(item) }}</div>
+                  <div class="item__meta">
+                    <el-tag size="small" type="info" effect="plain">{{ bizTypeLabel(item.bizType) }}</el-tag>
+                    <span>{{ formatDateTime(item.createdAt) }}</span>
+                  </div>
+                </div>
+                <div class="item__right">
+                  <el-tag size="small" :type="approvalStatusTag(item.status)" effect="light">
+                    {{ approvalStatusLabel(item.status) }}
+                  </el-tag>
+                  <el-icon v-if="canOpenApproval" class="item__arrow"><ArrowRight /></el-icon>
+                </div>
+              </li>
+            </ul>
+            <div v-if="myAppsReady && myAppsTotal > myAppsItems.length" class="panel__foot">
+              仅显示最新 {{ myAppsItems.length }} 条，共 {{ myAppsTotal }} 条
             </div>
           </div>
-        </div>
-      </el-col>
-    </el-row>
+        </section>
+
+        <!-- 我的资产 -->
+        <section v-if="canViewAssets" class="panel">
+          <div class="panel__head">
+            <h2 class="panel__title">
+              <el-icon><Box /></el-icon>
+              我的资产
+            </h2>
+            <el-button type="primary" link @click="go('/assets')">全部资产</el-button>
+          </div>
+          <div class="panel__body">
+            <div class="panel__note">当前登记在你名下的资产（按使用人筛选）。</div>
+            <el-skeleton v-if="assetsLoading && !assetsReady" :rows="3" animated />
+            <div v-else-if="assetsError && !assetsReady" class="state-block">
+              <span class="state-text">资产列表加载失败</span>
+              <el-button type="primary" link :loading="assetsLoading" @click="loadMyAssets">重试</el-button>
+            </div>
+            <el-empty v-else-if="assetsItems.length === 0" description="你名下暂无资产" :image-size="60" />
+            <el-table v-else :data="assetsItems" size="small" class="asset-table">
+              <el-table-column label="名称" min-width="140" show-overflow-tooltip>
+                <template #default="{ row }">
+                  <router-link :to="`/assets/${row.id}`" class="link">{{ row.name || '—' }}</router-link>
+                </template>
+              </el-table-column>
+              <el-table-column label="编号" width="120" show-overflow-tooltip>
+                <template #default="{ row }">
+                  <span class="mono">{{ row.assetCode || '—' }}</span>
+                </template>
+              </el-table-column>
+              <el-table-column label="状态" width="92">
+                <template #default="{ row }">
+                  <el-tag size="small" :type="statusTagType(row.status)" effect="light">
+                    {{ statusLabel(row.status) }}
+                  </el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column label="位置" min-width="120" show-overflow-tooltip>
+                <template #default="{ row }">{{ row.location || '—' }}</template>
+              </el-table-column>
+            </el-table>
+          </div>
+        </section>
+      </div>
+
+      <!-- ── 右列 ── -->
+      <div class="wb-col">
+        <!-- 提醒 -->
+        <section class="panel">
+          <div class="panel__head">
+            <h2 class="panel__title">
+              <el-icon><Bell /></el-icon>
+              提醒
+            </h2>
+            <el-button type="primary" link @click="go('/reminders')">提醒中心</el-button>
+          </div>
+          <div class="panel__body">
+            <el-skeleton v-if="remindersLoading && !remindersReady" :rows="4" animated />
+            <div v-else-if="remindersError && !remindersReady" class="state-block">
+              <span class="state-text">提醒数据加载失败</span>
+              <el-button type="primary" link :loading="remindersLoading" @click="loadReminders">重试</el-button>
+            </div>
+            <div v-else class="reminder-grid">
+              <button
+                v-for="cell in reminderCells"
+                :key="cell.key"
+                type="button"
+                class="reminder-cell"
+                :class="{ 'reminder-cell--zero': !cell.value }"
+                @click="go('/reminders')"
+              >
+                <span class="reminder-cell__value">{{ cell.value }}</span>
+                <span class="reminder-cell__label">{{ cell.label }}</span>
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <!-- 快捷入口 -->
+        <section class="panel">
+          <div class="panel__head">
+            <h2 class="panel__title">快捷入口</h2>
+          </div>
+          <div class="panel__body">
+            <el-empty v-if="quickEntries.length === 0" description="暂无可用快捷入口" :image-size="60" />
+            <div v-else class="quick-grid">
+              <button
+                v-for="entry in quickEntries"
+                :key="entry.key"
+                type="button"
+                class="quick-entry"
+                @click="go(entry.route)"
+              >
+                <span class="quick-entry__icon" :class="`quick-entry__icon--${entry.tone}`">
+                  <el-icon><component :is="entry.icon" /></el-icon>
+                </span>
+                <span class="quick-entry__text">
+                  <span class="quick-entry__label">{{ entry.label }}</span>
+                  <span class="quick-entry__desc">{{ entry.desc }}</span>
+                </span>
+              </button>
+            </div>
+          </div>
+        </section>
+      </div>
+    </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted } from 'vue'
-import { dashboardApi } from '@/api/dashboard'
-import { settingsApi } from '@/api/settings'
-import { remindersApi } from '@/api/reminders'
-import { depreciationApi } from '@/api/depreciation'
-import type { DashboardStats } from '@/types'
-import { useAssetStore } from '@/stores/assets'
-import { usePermissions } from '@/composables/usePermissions'
+import { computed, onMounted, ref } from 'vue'
+import type { Component } from 'vue'
+import { useRouter } from 'vue-router'
 import dayjs from 'dayjs'
+import {
+  ArrowRight,
+  Bell,
+  Box,
+  Checked,
+  Clock,
+  Cpu,
+  Document,
+  Plus,
+  RefreshRight,
+  ShoppingCart,
+  Tools
+} from '@element-plus/icons-vue'
+import { useAuthStore } from '@/stores/auth'
+import { usePermissions } from '@/composables/usePermissions'
+import { dashboardApi } from '@/api/dashboard'
+import { assetsApi } from '@/api/assets'
+import { approvalApi, type ApprovalInstance } from '@/api/purchases'
+import { remindersApi, type ReminderCenter } from '@/api/reminders'
+import type { Asset, DashboardStats } from '@/types'
 
-const assetStore = useAssetStore()
-const { has, hasAny } = usePermissions()
+const router = useRouter()
+const authStore = useAuthStore()
+const { has } = usePermissions()
 
-// Reminders and depreciation are permission-gated endpoints — never fire them blindly
-const canViewReminders = computed(() => hasAny(['maintenance:read', 'assets:read']))
-const canViewDepreciation = computed(() => has('depreciation:read'))
-const settings = ref({ systemName: 'IT 资产管理系统', logoUrl: '', faviconUrl: '', announcement: '', announcement_enabled: false })
-const stats = ref<DashboardStats & { todayIn?: number; todayOut?: number }>({
-  totalAssets: 0, totalCategories: 0, totalSuppliers: 0, totalDepartments: 0,
-  totalUsers: 0, totalPurchaseRequests: 0, assetsByStatus: {}, assetsByCategory: {},
-  recentAssets: [], pendingPurchaseRequests: [],
-})
-const reminderStats = ref({ warrantyExpiring7Days: 0, warrantyExpiring30Days: 0, maintenanceDue30Days: 0 })
-const warrantyExpiring = ref<any[]>([])
-const maintenanceDue = ref<any[]>([])
-const showReminderDialog = ref(false)
+// 权限：dashboard/stats 与 /assets 都需要 assets:read，my-pending 需要 approvals:act
+const canViewAssets = computed(() => has('assets:read'))
+const canActApprovals = computed(() => has('approvals:act'))
+const canOpenApproval = computed(() => has('approvals:read'))
 
-const depreciationSummary = ref({
-  totalOriginalValue: 0,
-  totalCurrentValue: 0,
-  totalAccumulatedDepreciation: 0,
-  totalDepreciationRate: '0.00'
+const displayName = computed(() => authStore.user?.fullName || authStore.user?.username || '用户')
+const todayText = computed(() => dayjs().format('YYYY-MM-DD'))
+const greeting = computed(() => {
+  const hour = dayjs().hour()
+  if (hour < 5) return '凌晨好'
+  if (hour < 12) return '上午好'
+  if (hour < 14) return '中午好'
+  if (hour < 18) return '下午好'
+  return '晚上好'
 })
-const currentTime = ref(dayjs().format('HH:mm'))
-const currentDate = computed(() => dayjs().format('YYYY年MM月DD日'))
-const currentWeekday = computed(() => ['周日','周一','周二','周三','周四','周五','周六'][dayjs().day()])
-const greetingText = computed(() => { const h = dayjs().hour(); if (h<5) return '凌晨好'; if (h<12) return '上午好'; if (h<14) return '中午好'; if (h<18) return '下午好'; return '晚上好' })
-let timeTimer: ReturnType<typeof setInterval>
-onMounted(() => { timeTimer = setInterval(() => { currentTime.value = dayjs().format('HH:mm') }, 60000) })
-onUnmounted(() => { clearInterval(timeTimer) })
-const statusColorMap: Record<string, string> = { inUse: 'var(--primary)', idle: '#909399', maintenance: '#FF991A', retired: '#FA5151', scrapped: '#C0C4CC' }
-const statusLabelMap: Record<string, string> = { inUse: '使用中', idle: '闲置', maintenance: '维护中', retired: '已退役', scrapped: '已报废' }
-const statusOrder = ['inUse','idle','maintenance','retired','scrapped']
-function statusLabel(status: string) { return statusLabelMap[status] || status }
-function statusTagType(status: string) { const m: Record<string, string> = { inUse:'success', idle:'info', maintenance:'warning', retired:'danger', scrapped:'info' }; return m[status] || 'info' }
-function formatDate(date: string | null | undefined) { if (!date) return '—'; return dayjs(date).format('YYYY-MM-DD HH:mm') }
-function formatDateShort(date: string | null | undefined) { if (!date) return '—'; return dayjs(date).format('MM/DD HH:mm') }
-function fmtMoney(val: number | string) { const n = Number(val) || 0; return '¥' + n.toLocaleString('zh-CN', { minimumFractionDigits: 0, maximumFractionDigits: 0 }) }
-const hasStatusData = computed(() => Object.values(stats.value.assetsByStatus || {}).some((v: any) => v > 0))
-const CIRCUMFERENCE = 2 * Math.PI * 82
-interface DonutSeg { key: string; color: string; dashArray: string; dashOffset: string }
-const donutSegments = computed<DonutSeg[]>(() => {
-  const total = stats.value.totalAssets || 0
-  if (!total) return []
-  const segments: DonutSeg[] = []; let accumulated = 0
-  for (const key of statusOrder) {
-    const count = (stats.value.assetsByStatus as any)?.[key] || 0
-    if (!count) continue
-    const pct = count / total; const arcLen = pct * CIRCUMFERENCE; const gapLen = CIRCUMFERENCE - arcLen
-    segments.push({ key, color: statusColorMap[key] || '#909399', dashArray: `${arcLen.toFixed(2)} ${gapLen.toFixed(2)}`, dashOffset: (-accumulated * CIRCUMFERENCE).toFixed(2) })
-    accumulated += pct
-  }
-  return segments
-})
-interface StatusCardItem { key: string; label: string; color: string; count: number; pct: number }
-const statusCardItems = computed<StatusCardItem[]>(() => {
-  const total = stats.value.totalAssets || 0
-  return statusOrder.map(key => { const count = (stats.value.assetsByStatus as any)?.[key] || 0; return { key, label: statusLabelMap[key] || key, color: statusColorMap[key] || '#909399', count, pct: total ? Math.round((count / total) * 100) : 0 } })
-})
-const overallUsagePct = computed(() => { const total = stats.value.totalAssets || 0; if (!total) return 0; return Math.round(((stats.value.assetsByStatus as any)?.inUse || 0) / total * 100) })
-async function fetchStats() { try { const r = await dashboardApi.getStats(); stats.value = r.data } catch (e) { /* toast handled by interceptor */ } }
-async function fetchReminders() {
-  if (!canViewReminders.value) return
+
+function go(route: string) {
+  router.push(route).catch(() => {})
+}
+
+// ───────────── 工具函数 ─────────────
+const STATUS_LABELS: Record<string, string> = {
+  in_use: '使用中',
+  idle: '闲置',
+  maintenance: '维护中',
+  retired: '已退役',
+  scrapped: '已报废'
+}
+
+const STATUS_TAG_TYPES: Record<string, 'success' | 'info' | 'warning' | 'danger' | 'primary'> = {
+  in_use: 'success',
+  idle: 'info',
+  maintenance: 'warning',
+  retired: 'danger',
+  scrapped: 'info'
+}
+
+function statusLabel(status: string | null | undefined): string {
+  if (!status) return '—'
+  return STATUS_LABELS[status] || status
+}
+
+function statusTagType(status: string | null | undefined): 'success' | 'info' | 'warning' | 'danger' | 'primary' {
+  return STATUS_TAG_TYPES[status || ''] || 'info'
+}
+
+const BIZ_TYPE_LABELS: Record<string, string> = {
+  purchase_request: '采购申请',
+  asset_disposal: '报废处置'
+}
+
+function bizTypeLabel(type: string | null | undefined): string {
+  if (!type) return '—'
+  return BIZ_TYPE_LABELS[type] || type
+}
+
+const APPROVAL_STATUS_LABELS: Record<string, string> = {
+  pending: '待审批',
+  approved: '已通过',
+  rejected: '已拒绝'
+}
+
+function approvalStatusLabel(status: string | null | undefined): string {
+  if (!status) return '—'
+  return APPROVAL_STATUS_LABELS[status] || status
+}
+
+function approvalStatusTag(status: string | null | undefined): 'success' | 'info' | 'warning' | 'danger' | 'primary' {
+  if (status === 'approved') return 'success'
+  if (status === 'rejected') return 'danger'
+  if (status === 'pending') return 'warning'
+  return 'info'
+}
+
+function formatDateTime(value: string | null | undefined): string {
+  if (!value) return '—'
+  const d = dayjs(value)
+  return d.isValid() ? d.format('YYYY-MM-DD HH:mm') : '—'
+}
+
+function approvalTitle(item: ApprovalInstance): string {
+  return item.bizTitle || item.instanceNo || `申请 #${item.id}`
+}
+
+function goApproval(item: ApprovalInstance) {
+  if (!canOpenApproval.value) return
+  go(`/approval-instances/${item.id}`)
+}
+
+// ───────────── 顶部 KPI ─────────────
+const statsData = ref<DashboardStats | null>(null)
+const statsLoading = ref(false)
+const statsReady = ref(false)
+const statsError = ref(false)
+
+async function loadStats() {
+  if (!canViewAssets.value || statsLoading.value) return
+  statsLoading.value = true
+  statsError.value = false
   try {
-    const [summary, warranty, maintenance] = await Promise.all([
-      remindersApi.getSummary(),
-      remindersApi.getWarrantyExpiring(30),
-      remindersApi.getMaintenanceDue(30)
-    ])
-    reminderStats.value = summary.data
-    warrantyExpiring.value = warranty.data.items || []
-    maintenanceDue.value = maintenance.data.items || []
+    const res = await dashboardApi.getStats()
+    statsData.value = res.data
+    statsReady.value = true
   } catch {
-    // Toast handled by the request interceptor
+    // 错误提示由请求拦截器统一处理，页面保留重试入口
+    statsError.value = true
+  } finally {
+    statsLoading.value = false
   }
 }
 
-async function fetchDepreciation() {
-  if (!canViewDepreciation.value) return
+const totalAssets = computed(() => statsData.value?.totalAssets ?? 0)
+
+function readStatusCount(...keys: string[]): number {
+  const map = (statsData.value?.assetsByStatus || {}) as Record<string, number | undefined>
+  for (const key of keys) {
+    const value = map[key]
+    if (typeof value === 'number') return value
+  }
+  return 0
+}
+
+const inUseCount = computed(() => readStatusCount('inUse', 'in_use'))
+const idleCount = computed(() => readStatusCount('idle', 'IDLE'))
+const maintenanceCount = computed(() => readStatusCount('maintenance'))
+
+// ───────────── 待我审批 ─────────────
+const pendingItems = ref<ApprovalInstance[]>([])
+const pendingTotal = ref(0)
+const pendingLoading = ref(false)
+const pendingReady = ref(false)
+const pendingError = ref(false)
+
+async function loadPending() {
+  if (!canActApprovals.value || pendingLoading.value) return
+  pendingLoading.value = true
+  pendingError.value = false
   try {
-    const r = await depreciationApi.list({ page: 1, page_size: 1 })
-    if (r.data?.summary) {
-      const s = r.data.summary
-      depreciationSummary.value = {
-        totalOriginalValue: s.totalOriginalValue,
-        totalCurrentValue: s.totalCurrentValue,
-        totalAccumulatedDepreciation: s.totalAccumulatedDepreciation,
-        totalDepreciationRate: Number(s.totalDepreciationRate).toFixed(1)
-      }
+    const res = await approvalApi.myPending({ page: 1, page_size: 5 })
+    pendingItems.value = res.data?.items || []
+    pendingTotal.value = res.data?.total || 0
+    pendingReady.value = true
+  } catch {
+    pendingError.value = true
+  } finally {
+    pendingLoading.value = false
+  }
+}
+
+// ───────────── 我的申请 ─────────────
+const myAppsItems = ref<ApprovalInstance[]>([])
+const myAppsTotal = ref(0)
+const myAppsLoading = ref(false)
+const myAppsReady = ref(false)
+const myAppsError = ref(false)
+
+async function loadMyApplications() {
+  if (myAppsLoading.value) return
+  myAppsLoading.value = true
+  myAppsError.value = false
+  try {
+    const res = await approvalApi.myApplications({ page: 1, page_size: 5 })
+    myAppsItems.value = res.data?.items || []
+    myAppsTotal.value = res.data?.total || 0
+    myAppsReady.value = true
+  } catch {
+    myAppsError.value = true
+  } finally {
+    myAppsLoading.value = false
+  }
+}
+
+// ───────────── 我的资产 ─────────────
+const assetsItems = ref<Asset[]>([])
+const assetsLoading = ref(false)
+const assetsReady = ref(false)
+const assetsError = ref(false)
+
+async function loadMyAssets() {
+  if (!canViewAssets.value || assetsLoading.value) return
+  const myId = authStore.user?.id
+  if (myId === undefined || myId === null) {
+    assetsItems.value = []
+    assetsReady.value = true
+    return
+  }
+  assetsLoading.value = true
+  assetsError.value = false
+  try {
+    // v3.1 起 GET /assets 支持 assigned_to 过滤（仍受数据范围限制）
+    const res = await assetsApi.list({ assigned_to: myId, page: 1, page_size: 8 })
+    assetsItems.value = res.data?.items || []
+    assetsReady.value = true
+  } catch {
+    assetsError.value = true
+  } finally {
+    assetsLoading.value = false
+  }
+}
+
+// ───────────── 提醒 ─────────────
+const reminderCenter = ref<ReminderCenter | null>(null)
+const remindersLoading = ref(false)
+const remindersReady = ref(false)
+const remindersError = ref(false)
+
+async function loadReminders() {
+  if (remindersLoading.value) return
+  remindersLoading.value = true
+  remindersError.value = false
+  try {
+    const res = await remindersApi.getCenter()
+    reminderCenter.value = res.data
+    remindersReady.value = true
+  } catch {
+    remindersError.value = true
+  } finally {
+    remindersLoading.value = false
+  }
+}
+
+const reminderCells = computed(() => {
+  const s = reminderCenter.value?.summary
+  return [
+    { key: 'warranty7', label: '保修 7 天内到期', value: s?.warranty7 ?? 0 },
+    { key: 'warranty30', label: '保修 30 天内到期', value: s?.warranty30 ?? 0 },
+    { key: 'maintenance30', label: '30 天内维保到期', value: s?.maintenance30 ?? 0 },
+    { key: 'approvalsPending', label: '待审批', value: s?.approvalsPending ?? 0 },
+    { key: 'disposalsPending', label: '待处置', value: s?.disposalsPending ?? 0 },
+    { key: 'stocktakeDiffs', label: '盘点差异', value: s?.stocktakeDiffs ?? 0 },
+    { key: 'overdueReturns', label: '逾期未归还', value: s?.overdueReturns ?? 0 },
+    { key: 'idleOver90', label: '闲置超 90 天', value: s?.idleOver90 ?? 0 }
+  ]
+})
+
+// ───────────── 快捷入口 ─────────────
+interface QuickEntry {
+  key: string
+  label: string
+  desc: string
+  route: string
+  icon: Component
+  tone: 'primary' | 'warning' | 'success' | 'info'
+}
+
+const quickEntries = computed<QuickEntry[]>(() => {
+  const list: QuickEntry[] = []
+  if (has('assets:write')) {
+    list.push({
+      key: 'asset',
+      label: '新增资产',
+      desc: '登记一台新设备',
+      route: '/assets/create',
+      icon: Plus,
+      tone: 'primary'
+    })
+  }
+  if (has('purchases:create')) {
+    list.push({
+      key: 'purchase',
+      label: '发起采购',
+      desc: '提交采购申请',
+      route: '/purchases',
+      icon: ShoppingCart,
+      tone: 'warning'
+    })
+  }
+  if (has('stocktakes:write')) {
+    list.push({
+      key: 'stocktake',
+      label: '发起盘点',
+      desc: '创建盘点任务',
+      route: '/stocktakes',
+      icon: Checked,
+      tone: 'success'
+    })
+  }
+  if (has('ai:use')) {
+    list.push({
+      key: 'ai',
+      label: '智能助手',
+      desc: '自然语言查询与分析',
+      route: '/ai',
+      icon: Cpu,
+      tone: 'info'
+    })
+  }
+  return list
+})
+
+// ───────────── 刷新 ─────────────
+const refreshing = ref(false)
+
+async function refreshAll() {
+  if (refreshing.value) return
+  refreshing.value = true
+  try {
+    const tasks: Array<Promise<void>> = [loadReminders(), loadMyApplications()]
+    if (canViewAssets.value) {
+      tasks.push(loadStats(), loadMyAssets())
     }
-  } catch {
-    // Toast handled by the request interceptor
-  }
-}
-async function fetchSettings() {
-  try {
-    // Public branding endpoint — works for every role (full /settings needs settings:read)
-    const r = await settingsApi.getPublic()
-    if (r.data) {
-      const d = r.data as any
-      settings.value.systemName = d.systemName || d.siteTitle || d.siteName || 'IT 资产管理系统'
-      settings.value.logoUrl = d.logoUrl || ''
-      settings.value.faviconUrl = d.faviconUrl || ''
-      settings.value.announcement = d.announcement || ''
-      settings.value.announcement_enabled = d.announcementEnabled ?? false
+    if (canActApprovals.value) {
+      tasks.push(loadPending())
     }
-  } catch {
-    // Error toast handled by the request interceptor
+    await Promise.all(tasks)
+  } finally {
+    refreshing.value = false
   }
 }
-onMounted(async () => {
-  await Promise.all([
-    fetchStats().catch(() => {}),
-    fetchSettings().catch(() => {}),
-    assetStore.fetchOptions().catch(() => {}),
-    fetchReminders().catch(() => {}),
-    fetchDepreciation().catch(() => {})
-  ])
+
+onMounted(() => {
+  loadReminders()
+  loadMyApplications()
+  if (canViewAssets.value) {
+    loadStats()
+    loadMyAssets()
+  }
+  if (canActApprovals.value) {
+    loadPending()
+  }
 })
 </script>
 
-
 <style scoped>
-@keyframes fade-in-up { from { opacity: 0; transform: translateY(16px); } to { opacity: 1; transform: translateY(0); } }
-@keyframes donut-reveal { from { opacity: 0.3; } to { opacity: 1; } }
-@keyframes marquee { 0% { transform: translateX(0); } 100% { transform: translateX(-50%); } }
-@keyframes orb-pulse { 0%,100% { opacity: 0.6; transform: scale(1); } 50% { opacity: 1; transform: scale(1.08); } }
-@keyframes arc-reveal { from { stroke-dasharray: 0 251.33; } to { } }
+.workbench {
+  max-width: 1400px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
 
-.anim-fade-in-up { animation: fade-in-up 0.45s cubic-bezier(0.4,0,0.2,1) both; }
-.anim-stagger    { animation: fade-in-up 0.45s cubic-bezier(0.4,0,0.2,1) 0.06s both; }
+.wb-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
 
-.dashboard { max-width: 1400px; margin: 0 auto; padding: 0 4px 28px; }
+.wb-title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
 
-/* Announcement */
-.announcement-bar { background: linear-gradient(135deg,#3B82F6 0%,#2563EB 100%); color: #fff; overflow: hidden; border-radius: var(--radius-lg); margin-bottom: 14px; box-shadow: 0 4px 16px rgba(59,130,246,0.35); }
-.announcement-inner { display: flex; align-items: center; padding: 10px 0; animation: marquee 28s linear infinite; }
-.announcement-icon { font-size: 16px; flex-shrink: 0; padding: 0 12px; }
-.announcement-text { font-size: 13px; font-weight: 500; white-space: nowrap; }
+.wb-sub {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: var(--text-muted);
+}
 
-/* Brand Header */
-.brand-header { display: flex; align-items: center; justify-content: space-between; padding: 20px 24px; margin-bottom: 14px; background: var(--card-bg); border-radius: var(--radius-xl); box-shadow: var(--shadow-sm); border: 1px solid var(--border); position: relative; overflow: hidden; }
-.brand-header::before { content: ''; position: absolute; inset: 0; background: linear-gradient(135deg,rgba(26,173,25,0.07) 0%,transparent 60%,rgba(26,173,25,0.03) 100%); pointer-events: none; }
-.brand-header__orb { position: absolute; top: -28px; right: 70px; width: 130px; height: 130px; border-radius: 50%; background: radial-gradient(circle,rgba(26,173,25,0.13) 0%,transparent 70%); pointer-events: none; animation: orb-pulse 4s ease-in-out infinite; }
-.brand-header__left { display: flex; align-items: center; gap: 14px; position: relative; }
-.brand-header__logo img { width: 42px; height: 42px; border-radius: 10px; object-fit: contain; }
-.brand-header__icon { font-size: 38px; width: 46px; height: 46px; display: flex; align-items: center; justify-content: center; }
-.brand-header__name { font-size: 19px; font-weight: 700; color: var(--text-primary); line-height: 1.3; }
-.brand-header__sub { font-size: 13px; color: var(--text-secondary); margin-top: 3px; }
-.brand-header__right { display: flex; flex-direction: column; align-items: flex-end; gap: 3px; position: relative; }
-.brand-header__date { font-size: 12px; color: var(--text-secondary); }
-.brand-header__time { font-size: 24px; font-weight: 700; color: var(--primary); font-family: 'SF Mono','Monaco','Inconsolata',monospace; line-height: 1; }
+/* ── KPI ── */
+.kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--space-3);
+}
 
-/* Stat Cards */
-.stats-grid { margin-bottom: 12px; }
+.kpi-card {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  background: var(--card-bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  min-width: 0;
+}
 
-.stat-card { display: flex; align-items: center; gap: 12px; padding: 14px 14px; border-radius: var(--radius-lg); cursor: pointer; margin-bottom: 8px; background: var(--card-bg); border: 1px solid var(--border); box-shadow: var(--shadow-sm); transition: transform 240ms cubic-bezier(0.4,0,0.2,1), box-shadow 240ms cubic-bezier(0.4,0,0.2,1), border-color var(--transition-fast); }
-.stat-card:hover { transform: translateY(-3px) scale(1.01); box-shadow: var(--shadow-md); border-color: var(--border-hover); }
-.stat-card__icon { width: 42px; height: 42px; border-radius: var(--radius-md); display: flex; align-items: center; justify-content: center; font-size: 20px; flex-shrink: 0; }
-.stat-card__icon--primary  { background: var(--primary-bg);  color: var(--primary); }
-.stat-card__icon--info     { background: var(--info-bg);     color: var(--info); }
-.stat-card__icon--success  { background: var(--success-bg);  color: var(--success); }
-.stat-card__icon--warning  { background: var(--warning-bg);   color: var(--warning); }
-.stat-card__icon--warning2 { background: var(--warning-bg);   color: var(--warning); }
-.stat-card__icon--danger   { background: var(--danger-bg);   color: var(--danger); }
-.stat-card__body { flex: 1; min-width: 0; }
-.stat-card__value { font-size: 22px; font-weight: 800; color: var(--text-primary); line-height: 1.1; letter-spacing: -0.5px; }
-.stat-card__label { font-size: 12px; color: var(--text-secondary); font-weight: 500; margin-top: 2px; }
-.stat-card__arrow { color: var(--text-muted); font-size: 16px; flex-shrink: 0; transition: transform var(--transition-fast), color var(--transition-fast); }
-.stat-card:hover .stat-card__arrow { transform: translateX(3px); color: var(--primary); }
+.kpi-card--link {
+  cursor: pointer;
+  transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
+}
 
-.depreciation-row { margin-bottom: 14px; }
-.mini-card { background: var(--card-bg); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 14px 16px; margin-bottom: 8px; box-shadow: var(--shadow-xs); transition: box-shadow var(--transition-fast), transform var(--transition-fast); }
-.mini-card:hover { box-shadow: var(--shadow-sm); transform: translateY(-2px); }
-.mini-card__label { font-size: 12px; color: var(--text-secondary); font-weight: 500; margin-bottom: 6px; }
-.mini-card__value { font-size: 17px; font-weight: 700; color: var(--text-primary); font-family: var(--font-mono); }
+.kpi-card--link:hover {
+  border-color: var(--border-hover);
+  box-shadow: var(--shadow-sm);
+}
 
+.kpi-card--skeleton {
+  display: block;
+}
 
+.kpi-card--error {
+  grid-column: 1 / -1;
+  justify-content: center;
+  color: var(--text-muted);
+}
 
-/* Panel */
-.panel { background: var(--card-bg); border-radius: var(--radius-lg); box-shadow: var(--shadow-sm); border: 1px solid var(--border); overflow: hidden; margin-bottom: 14px; transition: box-shadow 240ms ease; }
-.panel:hover { box-shadow: 0 6px 24px rgba(0,0,0,0.1); }
-.panel--accent { border-color: rgba(26,173,25,0.2); }
-.panel__header { display: flex; align-items: center; gap: 10px; padding: 13px 18px; border-bottom: 1px solid var(--border); }
-.panel__title { font-size: 14px; font-weight: 600; color: var(--text-primary); flex: 1; }
-.panel__badge { font-size: 12px; color: var(--text-secondary); background: var(--bg-page); padding: 2px 10px; border-radius: 10px; }
-.panel__badge--danger { background: #FA5151; color: #fff; padding: 2px 9px; border-radius: 10px; font-weight: 700; }
-.panel__badge--accent { background: var(--primary); color: #fff; padding: 2px 10px; border-radius: 10px; font-weight: 600; }
-.panel__body { padding: 18px; }
+.kpi-card__icon {
+  width: 40px;
+  height: 40px;
+  border-radius: var(--radius-md);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 18px;
+  flex-shrink: 0;
+}
 
-/* Status Ring Layout */
-.status-ring-layout { display: grid; grid-template-columns: 200px 1fr; gap: 24px; align-items: center; }
-@media (max-width: 640px) { .status-ring-layout { grid-template-columns: 1fr; } }
-.ring-chart-wrap { position: relative; width: 180px; height: 180px; justify-self: center; }
-.ring-svg { width: 100%; height: 100%; filter: drop-shadow(0 2px 10px rgba(0,0,0,0.08)); }
-.ring-seg { transform-origin: center; animation: donut-reveal 0.8s cubic-bezier(0.4,0,0.2,1) both; }
-.ring-core { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; }
-.ring-core__pct { font-size: 28px; font-weight: 800; color: var(--text-primary); line-height: 1; letter-spacing: -1px; }
-.ring-core__sub { font-size: 11px; color: var(--text-secondary); margin-top: 4px; font-weight: 500; }
-.ring-legend { display: flex; flex-direction: column; gap: 12px; }
-.ring-legend__item { display: flex; flex-direction: column; gap: 5px; }
-.ring-legend__top { display: flex; align-items: center; gap: 8px; }
-.ring-legend__dot { width: 9px; height: 9px; border-radius: 50%; flex-shrink: 0; }
-.ring-legend__name { font-size: 13px; color: var(--text-secondary); flex: 1; font-weight: 500; }
-.ring-legend__count { font-size: 17px; font-weight: 800; line-height: 1; }
-.ring-legend__track { height: 5px; background: var(--bg-page); border-radius: 3px; overflow: hidden; border: 1px solid var(--border); }
-.ring-legend__fill { height: 100%; border-radius: 3px; transition: width 1s cubic-bezier(0.4,0,0.2,1); min-width: 3px; }
+.kpi-card__icon--primary {
+  background: var(--primary-bg);
+  color: var(--primary);
+}
 
-/* Recent Table */
-.asset-code { font-family: var(--font-mono); font-size: 12px; color: var(--primary); background: var(--primary-bg); padding: 2px 7px; border-radius: 5px; }
-.price-text { font-weight: 600; color: var(--text-primary); }
-.date-text { color: var(--text-secondary); font-size: 12px; }
-:deep(.el-table) { --el-table-border-color: var(--border); --el-table-header-bg-color: var(--bg-page); }
-:deep(.el-table .el-table__row:hover > td) { background: var(--bg-page) !important; }
+.kpi-card__icon--success {
+  background: rgba(103, 194, 58, 0.12);
+  color: #67c23a;
+}
 
-/* Purchase List */
-.purchase-list { display: flex; flex-direction: column; }
-.purchase-item { display: flex; align-items: center; justify-content: space-between; padding: 10px 8px; border-bottom: 1px solid var(--border); gap: 10px; transition: background-color var(--transition-fast); }
-.purchase-item:hover { background: var(--bg-page); }
-.purchase-item__left { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; }
-.purchase-item__icon { width: 34px; height: 34px; border-radius: 9px; background: var(--warning-bg); display: flex; align-items: center; justify-content: center; color: var(--warning); font-size: 17px; flex-shrink: 0; }
-.purchase-item__info { display: flex; flex-direction: column; min-width: 0; }
-.purchase-item__title { font-size: 13px; font-weight: 600; color: var(--text-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.purchase-item__meta { font-size: 12px; color: var(--text-secondary); margin-top: 2px; }
-.purchase-item__right { display: flex; flex-direction: column; align-items: flex-end; gap: 3px; flex-shrink: 0; }
-.purchase-item__date { font-size: 11px; color: var(--text-muted); }
-.purchase-footer { padding: 10px 8px 4px; display: flex; justify-content: center; }
+.kpi-card__icon--muted {
+  background: var(--bg-hover);
+  color: var(--text-muted);
+}
 
-/* Quick Actions */
-.quick-actions { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
-.quick-action { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 16px 8px; border-radius: var(--radius-md); cursor: pointer; transition: background-color var(--transition-fast),transform var(--transition-fast),box-shadow var(--transition-fast); background: var(--bg-page); border: 1px solid var(--border); }
-.quick-action:hover { background: var(--bg-hover); transform: translateY(-3px); box-shadow: var(--shadow-sm); }
-.quick-action__icon { width: 42px; height: 42px; border-radius: 11px; display: flex; align-items: center; justify-content: center; font-size: 20px; }
-.quick-action__icon--primary  { background: var(--primary-bg);  color: var(--primary); }
-.quick-action__icon--warning  { background: var(--warning-bg);   color: var(--warning); }
-.quick-action__icon--info     { background: var(--info-bg);     color: var(--info); }
-.quick-action__icon--success  { background: var(--success-bg);  color: var(--success); }
-.quick-action__icon--purple   { background: rgba(156,106,222,0.12); color: #9C6ADE; }
-.quick-action__icon--muted   { background: var(--bg-page);    color: var(--text-muted); }
-.quick-action__label { font-size: 12px; font-weight: 500; color: var(--text-secondary); text-align: center; }
-/* Responsive */
+.kpi-card__icon--warning {
+  background: rgba(230, 162, 60, 0.14);
+  color: #e6a23c;
+}
+
+.kpi-card__body {
+  min-width: 0;
+}
+
+.kpi-card__value {
+  font-size: 24px;
+  font-weight: 700;
+  line-height: 1.2;
+  color: var(--text-primary);
+}
+
+.kpi-card__label {
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+/* ── 两列布局 ── */
+.wb-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
+  gap: var(--space-4);
+  align-items: start;
+}
+
+.wb-col {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+/* ── 通用面板 ── */
+.panel {
+  background: var(--card-bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  min-width: 0;
+}
+
+.panel__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  border-bottom: 1px solid var(--border);
+}
+
+.panel__title {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+  min-width: 0;
+}
+
+.count-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: var(--radius-full);
+  background: var(--primary);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.count-badge--muted {
+  background: var(--bg-active);
+  color: var(--text-secondary);
+}
+
+.panel__body {
+  padding: var(--space-3) var(--space-4);
+  min-height: 96px;
+}
+
+.panel__note {
+  margin-bottom: var(--space-2);
+  font-size: 12px;
+  color: var(--text-muted);
+  line-height: 1.5;
+}
+
+.panel__foot {
+  margin-top: var(--space-2);
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.state-block {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  padding: var(--space-6) var(--space-3);
+}
+
+.state-text {
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+/* ── 审批列表 ── */
+.item-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-2) 0;
+  border-bottom: 1px solid var(--border);
+  min-width: 0;
+}
+
+.item:last-child {
+  border-bottom: none;
+}
+
+.item--clickable {
+  cursor: pointer;
+}
+
+.item--clickable:hover .item__title {
+  color: var(--primary);
+}
+
+.item__main {
+  min-width: 0;
+  flex: 1;
+}
+
+.item__title {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: color var(--transition-fast);
+}
+
+.item__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.item__right {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-shrink: 0;
+}
+
+.item__arrow {
+  flex-shrink: 0;
+  color: var(--text-muted);
+  font-size: 14px;
+}
+
+/* ── 资产表 ── */
+.asset-table {
+  width: 100%;
+}
+
+.link {
+  color: var(--el-color-primary);
+  text-decoration: none;
+}
+
+.link:hover {
+  text-decoration: underline;
+}
+
+.mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+/* ── 提醒 ── */
+.reminder-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--space-2);
+}
+
+.reminder-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-hover);
+  cursor: pointer;
+  text-align: left;
+  min-width: 0;
+  transition: border-color var(--transition-fast), background-color var(--transition-fast);
+}
+
+.reminder-cell:hover {
+  border-color: var(--border-hover);
+  background: var(--bg-active);
+}
+
+.reminder-cell__value {
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--el-color-danger);
+  line-height: 1.2;
+}
+
+.reminder-cell--zero .reminder-cell__value {
+  color: var(--text-muted);
+}
+
+.reminder-cell__label {
+  font-size: 12px;
+  color: var(--text-muted);
+  line-height: 1.3;
+  word-break: break-word;
+}
+
+/* ── 快捷入口 ── */
+.quick-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-2);
+}
+
+.quick-entry {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--card-bg);
+  cursor: pointer;
+  text-align: left;
+  min-width: 0;
+  transition: border-color var(--transition-fast), background-color var(--transition-fast);
+}
+
+.quick-entry:hover {
+  border-color: var(--border-hover);
+  background: var(--bg-hover);
+}
+
+.quick-entry__icon {
+  width: 34px;
+  height: 34px;
+  border-radius: var(--radius-md);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 16px;
+  flex-shrink: 0;
+}
+
+.quick-entry__icon--primary {
+  background: var(--primary-bg);
+  color: var(--primary);
+}
+
+.quick-entry__icon--warning {
+  background: rgba(230, 162, 60, 0.14);
+  color: #e6a23c;
+}
+
+.quick-entry__icon--success {
+  background: rgba(103, 194, 58, 0.12);
+  color: #67c23a;
+}
+
+.quick-entry__icon--info {
+  background: var(--bg-active);
+  color: var(--text-secondary);
+}
+
+.quick-entry__text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.quick-entry__label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.quick-entry__desc {
+  font-size: 12px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ── 响应式 ── */
+@media (max-width: 1024px) {
+  .wb-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 @media (max-width: 768px) {
-  .brand-header { padding: 14px 16px; }
-  .brand-header__right { align-items: flex-end; }
-  .brand-header__time { font-size: 18px; }
-  .brand-header__date { font-size: 11px; }
-  .brand-header__name { font-size: 16px; }
-  .brand-header__sub  { font-size: 11px; }
-  .brand-header__orb  { width: 90px; height: 90px; top: -20px; right: 40px; }
-  .quick-actions { grid-template-columns: repeat(2, 1fr); }
-  .stat-card { margin-bottom: 6px; }
-  .panel { margin-bottom: 12px; }
-}
-@media (max-width: 600px) {
-  .stats-grid.el-row { display: flex !important; flex-wrap: wrap !important; gap: 10px !important; margin: 0 !important; }
-  .stats-grid .el-col { display: block !important; width: calc(50% - 5px) !important; max-width: calc(50% - 5px) !important; padding: 0 !important; margin: 0 !important; }
-  .stat-card { width: 100% !important; display: flex !important; flex-direction: row !important; align-items: center !important; padding: 14px 12px !important; min-height: 88px; margin: 0 !important; }
-  .stat-card__body { flex: 1 !important; min-width: 0 !important; }
-  .stat-card__value { font-size: 22px !important; }
-  .stat-card__label { font-size: 11px !important; }
-  .stat-card__icon  { width: 38px !important; height: 38px !important; font-size: 17px !important; margin-right: 8px !important; flex-shrink: 0 !important; }
-  .announcement-bar { margin-bottom: 10px; }
-  .announcement-text { font-size: 13px !important; }
-  .panel { margin-bottom: 12px; }
-  .panel__body { padding: 14px !important; }
-  .quick-actions { grid-template-columns: repeat(2, 1fr) !important; gap: 8px !important; }
-  .quick-action { padding: 12px 6px !important; }
-}
-@media (max-width: 480px) {
-  .stat-card { min-height: 80px; }
-  .stat-card__value { font-size: 20px !important; }
-  .dashboard { padding: 0 8px 20px; }
-}
-
-/* Dialog table */
-.dialog-table-wrap { overflow-x: auto; }
-
-/* Recent Table */
-.recent-table-wrap {
-  overflow-x: auto;
-  -webkit-overflow-scrolling: touch;
-}
-
-.recent-table { min-width: 600px;
-  min-width: 600px;
+  .workbench {
+    gap: var(--space-3);
+  }
+  .wb-head {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .reminder-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .quick-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .panel__body {
+    padding: var(--space-3);
+  }
 }
 </style>
-

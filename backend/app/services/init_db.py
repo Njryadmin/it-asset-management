@@ -18,11 +18,24 @@ from app.core.rbac import ROLE_DEFINITIONS
 from app.core.security import hash_password
 from app.models.approval_flow import ApprovalFlow
 from app.models.models import Category, Department, Supplier, User
+from app.models.notification import NotificationSetting
 from app.models.rbac import Role
 from app.models.system_settings import SystemSettings
 from app.services.purchase_service import BIZ_TYPE, DEFAULT_FLOW_CODE
 
 logger = logging.getLogger(__name__)
+
+# Event keys shared with the notification service and the settings UI.
+DEFAULT_NOTIFICATION_EVENTS: dict[str, bool] = {
+    "approval_pending": True,
+    "approval_result": True,
+    "warranty_expiring": True,
+    "maintenance_due": True,
+    "stocktake_diff": True,
+    "disposal_pending": True,
+    "daily_digest": False,
+    "weekly_digest": True,
+}
 
 # Transaction-level advisory lock so that several Gunicorn workers starting at the
 # same time cannot each create an administrator or duplicate reference rows.
@@ -63,6 +76,13 @@ async def seed_settings(db: AsyncSession) -> None:
     if await db.get(SystemSettings, 1) is None:
         db.add(SystemSettings(id=1))
         logger.info("初始化系统设置")
+        await db.flush()
+
+
+async def seed_notification_settings(db: AsyncSession) -> None:
+    if await db.get(NotificationSetting, 1) is None:
+        db.add(NotificationSetting(id=1, events=dict(DEFAULT_NOTIFICATION_EVENTS)))
+        logger.info("初始化通知设置")
         await db.flush()
 
 
@@ -180,6 +200,7 @@ async def bootstrap() -> None:
                 )
             await seed_roles(db)
             await seed_settings(db)
+            await seed_notification_settings(db)
             await seed_default_flow(db)
             await ensure_admin(db)
             if settings.SEED_DEMO_DATA:

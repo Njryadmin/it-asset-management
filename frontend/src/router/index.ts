@@ -7,6 +7,8 @@ import { useAuthStore } from '@/stores/auth'
 declare module 'vue-router' {
   interface RouteMeta {
     title?: string
+    /** Top-level menu group shown in the breadcrumb */
+    group?: string
     requiresAuth?: boolean
     /** Permission code(s) required to enter the route (any of them grants access) */
     permission?: string | string[]
@@ -35,120 +37,178 @@ const routes: RouteRecordRaw[] = [
         path: '',
         redirect: '/dashboard'
       },
+
+      // ---------- 工作台 ----------
       {
         path: 'dashboard',
-        meta: { title: '仪表盘' },
+        meta: { title: '工作台', group: '工作台' },
         name: 'Dashboard',
         component: () => import('@/views/dashboard/Dashboard.vue')
       },
       {
+        path: 'profile',
+        meta: { title: '个人资料与密码' },
+        name: 'Profile',
+        component: () => import('@/views/profile/Profile.vue')
+      },
+
+      // ---------- 资产 ----------
+      {
         path: 'assets',
-        meta: { title: '资产管理', permission: 'assets:read' },
+        meta: { title: '资产台账', group: '资产', permission: 'assets:read' },
         name: 'Assets',
         component: () => import('@/views/assets/AssetList.vue')
       },
       {
         path: 'assets/create',
-        meta: { title: '新增资产', permission: 'assets:write' },
+        meta: { title: '新增资产', group: '资产', permission: 'assets:write' },
         name: 'AssetCreate',
         component: () => import('@/views/assets/AssetForm.vue')
       },
       {
         path: 'assets/:id/edit',
-        meta: { title: '编辑资产', permission: 'assets:write' },
+        meta: { title: '编辑资产', group: '资产', permission: 'assets:write' },
         name: 'AssetEdit',
         component: () => import('@/views/assets/AssetForm.vue')
       },
       {
         path: 'assets/:id',
-        meta: { title: '资产详情', permission: 'assets:read' },
+        meta: { title: '资产详情', group: '资产', permission: 'assets:read' },
         name: 'AssetDetail',
         component: () => import('@/views/assets/AssetDetail.vue'),
       },
       {
-        path: 'categories',
-        meta: { title: '分类管理', permission: 'categories:read' },
-        name: 'Categories',
-        component: () => import('@/views/categories/CategoryList.vue')
-      },
-      {
-        path: 'suppliers',
-        meta: { title: '供应商管理', permission: 'suppliers:read' },
-        name: 'Suppliers',
-        component: () => import('@/views/suppliers/SupplierList.vue')
-      },
-      {
-        path: 'purchases',
-        meta: { title: '采购管理', permission: 'purchases:read' },
-        name: 'Purchases',
-        component: () => import('@/views/purchases/PurchaseList.vue')
+        path: 'asset-transfers',
+        meta: { title: '领用与调拨', group: '资产', permission: 'transfers:read' },
+        name: 'AssetTransfers',
+        component: () => import('@/views/assets/AssetTransferList.vue'),
       },
       {
         path: 'maintenance',
-        meta: { title: '维保记录', permission: 'maintenance:read' },
+        meta: { title: '维保管理', group: '资产', permission: 'maintenance:read' },
         name: 'Maintenance',
         component: () => import('@/views/maintenance/AssetMaintenance.vue')
       },
       {
-        path: 'users',
-        meta: { title: '用户管理', permission: 'users:read' },
-        name: 'Users',
-        component: () => import('@/views/users/UserList.vue')
+        path: 'stocktakes',
+        meta: { title: '资产盘点', group: '资产', permission: 'stocktakes:read' },
+        name: 'Stocktakes',
+        component: () => import('@/views/stocktakes/StocktakeList.vue')
       },
       {
-        path: 'settings',
-        meta: { title: '系统设置', permission: 'settings:read' },
-        name: 'Settings',
-        component: () => import('@/views/settings/Settings.vue')
+        path: 'stocktakes/:id',
+        meta: { title: '盘点详情', group: '资产', permission: 'stocktakes:read' },
+        name: 'StocktakeDetail',
+        component: () => import('@/views/stocktakes/StocktakeDetail.vue')
       },
       {
-        path: 'departments',
-        meta: { title: '部门管理', permission: 'departments:read' },
-        name: 'Departments',
-        component: () => import('@/views/departments/DepartmentList.vue')
+        path: 'disposals',
+        meta: { title: '报废与处置', group: '资产', permission: 'disposals:read' },
+        name: 'Disposals',
+        component: () => import('@/views/disposals/DisposalList.vue')
       },
+
+      // ---------- 采购 ----------
       {
-        path: 'audit',
-        meta: { title: '审计日志', permission: 'audit:read' },
-        name: 'AuditLog',
-        component: () => import('@/views/audit/AuditLogList.vue'),
+        path: 'purchases',
+        meta: { title: '采购申请与入库', group: '采购', permission: 'purchases:read' },
+        name: 'Purchases',
+        component: () => import('@/views/purchases/PurchaseList.vue')
       },
+
+      // ---------- 审批 ----------
       {
         path: 'approvals',
-        meta: { title: '我的申请', permission: 'approvals:read' },
+        meta: { title: '审批中心', group: '审批', permission: 'approvals:read' },
         name: 'Approvals',
         component: () => import('@/views/approvals/ApprovalList.vue'),
       },
       {
         path: 'approval-instances/:id',
-        meta: { title: '审批详情', permission: 'approvals:read' },
+        meta: { title: '审批详情', group: '审批', permission: 'approvals:read' },
         name: 'ApprovalInstanceDetail',
         component: () => import('@/views/approvals/ApprovalInstanceDetail.vue'),
       },
       {
         path: 'approval-flows',
-        meta: { title: '审批流程', permission: 'approvals:config' },
+        meta: { title: '审批流程配置', group: '审批', permission: 'approvals:config' },
         name: 'ApprovalFlowConfig',
         component: () => import('@/views/approvals/ApprovalFlowConfig.vue'),
       },
+
+      // ---------- 洞察 ----------
       {
         path: 'reports',
-        meta: { title: '统计报表', permission: 'reports:read' },
+        meta: { title: '报表中心', group: '洞察', permission: 'reports:read' },
         name: 'AssetReports',
         component: () => import('@/views/reports/AssetReports.vue'),
       },
       {
         path: 'depreciation',
-        meta: { title: '折旧管理', permission: 'depreciation:read' },
+        meta: { title: '折旧管理', group: '洞察', permission: 'depreciation:read' },
         name: 'Depreciation',
         component: () => import('@/views/reports/DepreciationReport.vue'),
       },
       {
-        path: 'asset-transfers',
-        meta: { title: '资产调拨', permission: 'transfers:read' },
-        name: 'AssetTransfers',
-        component: () => import('@/views/assets/AssetTransferList.vue'),
+        path: 'reminders',
+        meta: { title: '提醒中心', group: '洞察' },
+        name: 'Reminders',
+        component: () => import('@/views/reminders/ReminderCenter.vue'),
       },
+      {
+        path: 'ai',
+        meta: { title: '智能助手', group: '洞察', permission: 'ai:use' },
+        name: 'AiAssistant',
+        component: () => import('@/views/ai/AiAssistant.vue'),
+      },
+
+      // ---------- 主数据 ----------
+      {
+        path: 'categories',
+        meta: { title: '资产分类', group: '主数据', permission: 'categories:read' },
+        name: 'Categories',
+        component: () => import('@/views/categories/CategoryList.vue')
+      },
+      {
+        path: 'departments',
+        meta: { title: '部门管理', group: '主数据', permission: 'departments:read' },
+        name: 'Departments',
+        component: () => import('@/views/departments/DepartmentList.vue')
+      },
+      {
+        path: 'suppliers',
+        meta: { title: '供应商管理', group: '主数据', permission: 'suppliers:read' },
+        name: 'Suppliers',
+        component: () => import('@/views/suppliers/SupplierList.vue')
+      },
+
+      // ---------- 系统 ----------
+      {
+        path: 'users',
+        meta: { title: '用户管理', group: '系统', permission: 'users:read' },
+        name: 'Users',
+        component: () => import('@/views/users/UserList.vue')
+      },
+      {
+        path: 'roles',
+        meta: { title: '角色权限', group: '系统', permission: 'roles:read' },
+        name: 'Roles',
+        component: () => import('@/views/system/RolePermissions.vue')
+      },
+      {
+        path: 'audit',
+        meta: { title: '审计日志', group: '系统', permission: 'audit:read' },
+        name: 'AuditLog',
+        component: () => import('@/views/audit/AuditLogList.vue'),
+      },
+      {
+        path: 'settings',
+        meta: { title: '系统设置', group: '系统', permission: 'settings:read' },
+        name: 'Settings',
+        component: () => import('@/views/settings/Settings.vue')
+      },
+
+      // ---------- errors ----------
       {
         path: '403',
         meta: { title: '无权限访问' },

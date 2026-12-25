@@ -26,7 +26,7 @@ class Settings(BaseSettings):
 
     # ---------- Application ----------
     PROJECT_NAME: str = "IT Asset Management"
-    VERSION: str = "3.0.0"
+    VERSION: str = "3.1.0"
     API_V1_STR: str = "/api/v1"
     APP_ENV: Literal["production", "development"] = "production"
     LOG_LEVEL: str = "INFO"
@@ -76,6 +76,38 @@ class Settings(BaseSettings):
     STATIC_DIR: str = "/app/static"
     UPLOAD_MAX_BYTES: int = 5 * 1024 * 1024
     UPLOAD_ALLOWED_EXTENSIONS: list[str] = ["png", "jpg", "jpeg", "webp", "ico"]
+
+    # ---------- Asset attachments (private, never served statically) ----------
+    ATTACHMENT_DIR: str = "/app/attachments"
+    ATTACHMENT_MAX_BYTES: int = 10 * 1024 * 1024
+    ATTACHMENT_ALLOWED_EXTENSIONS: list[str] = [
+        "pdf", "png", "jpg", "jpeg", "webp", "csv", "xlsx",
+    ]
+
+    # ---------- E-mail ----------
+    # Secrets stay in the environment; only non-secret SMTP settings live in the DB.
+    SMTP_PASSWORD: str = ""
+    EMAIL_WORKER_ENABLED: bool = True
+    EMAIL_WORKER_INTERVAL_SECONDS: int = 60
+    EMAIL_MAX_ATTEMPTS: int = 3
+    EMAIL_BATCH_SIZE: int = 20
+
+    # ---------- AI assistant ----------
+    # The rule/statistics engine always works. An LLM is optional and is only used
+    # for intent parsing and wording; row-level data is never sent to it.
+    AI_API_KEY: str = ""
+    AI_BASE_URL: str = ""
+    AI_MODEL: str = ""
+    AI_TIMEOUT_SECONDS: int = 30
+    AI_MAX_ROWS: int = 200
+    # 与资产导入接口（UPLOAD_MAX_BYTES）保持一致：分析通过的文件，提交时不会被 413 拒绝
+    AI_UPLOAD_MAX_BYTES: int = 5 * 1024 * 1024
+
+    # ---------- Scheduler (digests, reminder scans) ----------
+    SCHEDULER_ENABLED: bool = True
+    SCHEDULER_INTERVAL_SECONDS: int = 300
+    DAILY_DIGEST_HOUR: int = 8
+    WEEKLY_DIGEST_WEEKDAY: int = 0  # Monday
 
     # ---------- CORS ----------
     BACKEND_CORS_ORIGINS: list[str] = []

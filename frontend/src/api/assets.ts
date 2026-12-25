@@ -35,25 +35,20 @@ export interface MaintenanceLogQuery {
   page_size?: number
 }
 
-export interface AssetAttachment {
-  id: number
-  assetId: number
-  fileName: string
-  fileType: string | null
-  fileSize: number | null
-  createdAt: string
+export interface AssetListQuery {
+  keyword?: string
+  category_id?: number
+  status?: string
+  department_id?: number
+  region?: string
+  /** 按使用人过滤（后端 v3.1 支持，仍受数据范围限制） */
+  assigned_to?: number
+  page?: number
+  page_size?: number
 }
 
 export const assetsApi = {
-  list(params?: {
-    keyword?: string;
-    category_id?: number;
-    status?: string;
-    department_id?: number;
-    region?: string;
-    page?: number;
-    page_size?: number
-  }) {
+  list(params?: AssetListQuery) {
     return request.get<ApiResponse<Asset>>('/assets', { params })
   },
 
@@ -83,6 +78,7 @@ export const assetsApi = {
     status?: string;
     department_id?: number;
     region?: string;
+    assigned_to?: number;
   }, filename?: string) {
     return downloadFile('/assets/export', params, filename)
   },
@@ -117,21 +113,5 @@ export const maintenanceApi = {
   },
 }
 
-/** Asset attachments — always routed through the shared axios instance (auth header + errors) */
-export const attachmentsApi = {
-  uploadUrl: '/api/v1/asset-attachments/upload',
-
-  list(assetId: number) {
-    return request.get<ApiResponse<AssetAttachment>>('/asset-attachments', {
-      params: { asset_id: assetId }
-    })
-  },
-
-  download(id: number) {
-    return request.get<Blob>(`/asset-attachments/${id}/download`, { responseType: 'blob' })
-  },
-
-  remove(id: number) {
-    return request.delete(`/asset-attachments/${id}`)
-  }
-}
+// 资产附件客户端已迁移到 `@/api/lifecycle`（attachmentsApi / AssetAttachmentItem）：
+// 旧路径 /asset-attachments 在 v3.1 已不存在，保留只会误导调用方。

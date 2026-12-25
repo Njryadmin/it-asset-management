@@ -74,19 +74,68 @@
         <el-button @click="reset">重置</el-button>
       </div>
 
+      <!-- 价格语义说明：后端按单价入库到每一条资产 -->
+      <div class="price-note">
+        <el-icon><InfoFilled /></el-icon>
+        <span>价格均按「单价」录入与入库：合计 = 单价 × 数量（金额保留两位小数）。</span>
+      </div>
+
+      <!-- 从资产详情跳转过来时定位到的采购申请 -->
+      <el-alert
+        v-if="focusRequest"
+        type="info"
+        show-icon
+        :closable="true"
+        class="focus-alert"
+        @close="clearFocus"
+      >
+        <template #title>
+          采购申请 #{{ focusRequest.id }}：{{ focusRequest.title }}
+          <span v-if="!focusOnPage" class="focus-note">（不在当前页，已单独查出）</span>
+        </template>
+        <div class="focus-actions">
+          <el-button size="small" type="primary" link @click="openAssetDialog(focusRequest)">
+            查看入库资产
+          </el-button>
+          <el-button size="small" link @click="clearFocus">取消定位</el-button>
+        </div>
+      </el-alert>
+      <el-alert
+        v-else-if="focusMissing"
+        type="warning"
+        show-icon
+        :closable="true"
+        class="focus-alert"
+        title="未找到要定位的采购申请（可能已删除或无权限查看）"
+        @close="clearFocus"
+      />
+
       <!-- Table -->
-      <el-table :data="purchaseStore.requests" v-loading="purchaseStore.loading" style="width: 100%" class="data-table">
+      <el-table
+        :data="purchaseStore.requests"
+        v-loading="purchaseStore.loading"
+        style="width: 100%"
+        class="data-table"
+        :row-class-name="rowClassName"
+      >
         <template v-for="col in columns" :key="col.key">
           <el-table-column v-if="col.visible && col.key === 'title'" prop="title" label="标题" min-width="150" />
           <el-table-column v-if="col.visible && col.key === 'quantity'" prop="quantity" label="数量" width="80" />
-          <el-table-column v-if="col.visible && col.key === 'estimatedPrice'" prop="estimatedPrice" label="预估价格" width="110">
+          <el-table-column v-if="col.visible && col.key === 'estimatedPrice'" prop="estimatedPrice" label="单价" width="110">
             <template #default="{ row }">
-              {{ row.estimatedPrice ? `¥${row.estimatedPrice}` : '-' }}
+              {{ formatMoney(row.estimatedPrice) }}
             </template>
           </el-table-column>
-          <el-table-column v-if="col.visible && col.key === 'actualPrice'" prop="actualPrice" label="实际价格" width="110">
+          <el-table-column v-if="col.visible && col.key === 'totalPrice'" label="合计" width="130">
             <template #default="{ row }">
-              {{ row.actualPrice ? `¥${row.actualPrice}` : '-' }}
+              <el-tooltip :content="rowTotalHint(row)" placement="top" :disabled="!rowTotalHint(row)">
+                <span class="total-cell">{{ formatMoney(rowTotal(row)) }}</span>
+              </el-tooltip>
+            </template>
+          </el-table-column>
+          <el-table-column v-if="col.visible && col.key === 'actualPrice'" prop="actualPrice" label="实际单价" width="110">
+            <template #default="{ row }">
+              {{ formatMoney(row.actualPrice) }}
             </template>
           </el-table-column>
           <el-table-column v-if="col.visible && col.key === 'status'" prop="status" label="状态" width="100">
@@ -110,7 +159,7 @@
             </template>
           </el-table-column>
         </template>
-        <el-table-column label="操作" width="220" fixed="right">
+        <el-table-column label="操作" width="280" fixed="right">
           <template #default="{ row }">
             <div class="action-btn-group">
               <span
@@ -148,6 +197,18 @@
               >
                 <el-icon><ShoppingCart /></el-icon>
                 <span>标记已采购</span>
+              </span>
+              <span
+                v-if="row.status === 'purchased'"
+                class="action-link"
+                role="button"
+                tabindex="0"
+                :aria-label="`查看 ${row.title} 的入库资产`"
+                @click="openAssetDialog(row)"
+                @keydown.enter.prevent="openAssetDialog(row)"
+              >
+                <el-icon><Box /></el-icon>
+                <span>入库资产</span>
               </span>
               <span
                 v-if="has('purchases:create')"
@@ -189,8 +250,13 @@
         <el-form-item label="数量" prop="quantity">
           <el-input-number v-model="form.quantity" :min="1" />
         </el-form-item>
-        <el-form-item label="预估价格">
-          <el-input-number v-model="form.estimated_price" :min="0" :precision="2" placeholder="请输入预估价格" />
+        <el-form-item label="单价">
+          <el-input-number v-model="form.estimated_price" :min="0" :precision="2" placeholder="请输入单价" />
+          <div class="field-hint">录入的是单价，入库时按单价写入每一条资产</div>
+        </el-form-item>
+        <el-form-item label="合计">
+          <div class="readonly-total">{{ formTotalText }}</div>
+          <div class="field-hint">合计 = 单价 × 数量（只读，自动计算）</div>
         </el-form-item>
         <el-form-item label="供应商">
           <el-select v-model="form.supplier_id" placeholder="请选择供应商" clearable style="width: 100%">
@@ -208,15 +274,69 @@
     </el-dialog>
 
     <!-- Purchase Dialog -->
-    <el-dialog v-model="purchaseDialogVisible" title="标记已采购" width="min(92vw, 400px)" class="custom-dialog">
-      <el-form>
-        <el-form-item label="实际价格">
-          <el-input-number v-model="actualPrice" :min="0" :precision="2" placeholder="请输入实际价格" />
+    <el-dialog v-model="purchaseDialogVisible" title="标记已采购" width="min(92vw, 440px)" class="custom-dialog">
+      <el-form label-width="90px">
+        <el-form-item label="采购申请">
+          <div class="purchase-target">{{ purchaseTarget?.title || '-' }}（数量 {{ purchaseQuantity }}）</div>
+        </el-form-item>
+        <el-form-item label="实际单价">
+          <el-input-number v-model="actualPrice" :min="0" :precision="2" placeholder="请输入实际单价" />
+        </el-form-item>
+        <el-form-item label="合计">
+          <div class="readonly-total">{{ purchaseTotalText }}</div>
+          <div class="field-hint">合计 = 实际单价 × 数量（只读，自动计算）</div>
         </el-form-item>
       </el-form>
+      <el-alert
+        type="warning"
+        :closable="false"
+        show-icon
+        class="purchase-alert"
+        :title="`将按数量 ${purchaseQuantity} 生成 ${purchaseQuantity} 条资产（名称为「${purchaseTarget?.title || '标题'}」「标题 #2」…），每条资产的采购价都等于该单价。`"
+      />
       <template #footer>
         <el-button :disabled="purchaseSubmitting" @click="purchaseDialogVisible = false">取消</el-button>
         <el-button type="primary" :loading="purchaseSubmitting" :disabled="purchaseSubmitting" @click="confirmPurchase">确定</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 入库资产 Dialog（入库结果 / 已采购单据的关联资产） -->
+    <el-dialog v-model="assetDialogVisible" :title="assetDialogTitle" width="min(92vw, 660px)" class="custom-dialog">
+      <div class="asset-dialog-summary">{{ assetDialogSummary }}</div>
+      <div v-loading="assetDialogLoading" class="asset-dialog-body">
+        <el-table v-if="assetDialogAssets.length > 0" :data="assetDialogAssets" size="small" style="width: 100%">
+          <el-table-column prop="assetCode" label="资产编号" min-width="150">
+            <template #default="{ row }">
+              <router-link :to="`/assets/${row.id}`" class="asset-link">{{ row.assetCode }}</router-link>
+            </template>
+          </el-table-column>
+          <el-table-column prop="name" label="名称" min-width="150" show-overflow-tooltip />
+          <el-table-column label="采购价" width="110">
+            <template #default="{ row }">{{ formatMoney(row.purchasePrice) }}</template>
+          </el-table-column>
+          <el-table-column label="状态" width="100">
+            <template #default="{ row }">{{ assetStatusLabel(row.status) }}</template>
+          </el-table-column>
+          <el-table-column label="详情" width="80" align="center">
+            <template #default="{ row }">
+              <span
+                class="action-link"
+                role="button"
+                tabindex="0"
+                :aria-label="`查看资产 ${row.assetCode}`"
+                @click="goAssetDetail(row.id)"
+                @keydown.enter.prevent="goAssetDetail(row.id)"
+              >
+                <el-icon><View /></el-icon>
+                <span>查看</span>
+              </span>
+            </template>
+          </el-table-column>
+        </el-table>
+        <el-empty v-else-if="!assetDialogLoading" description="该采购单暂无关联资产" :image-size="60" />
+      </div>
+      <template #footer>
+        <el-button @click="assetDialogVisible = false">关闭</el-button>
       </template>
     </el-dialog>
   </div>
@@ -224,7 +344,10 @@
 
 <script setup lang="ts">
 import { ref, reactive, computed, onMounted } from 'vue'
+import { useRouter, useRoute } from 'vue-router'
 import { usePurchaseStore } from '@/stores/purchases'
+import { purchasesApi } from '@/api/purchases'
+import { purchaseAssetsApi, type PurchaseAssetSummary } from '@/api/lifecycle'
 import { usePermissions } from '@/composables/usePermissions'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import type { FormInstance, FormRules } from 'element-plus'
@@ -233,11 +356,13 @@ import { useColumnSettings } from '@/composables/useColumnSettings'
 import type { ColumnOption } from '@/composables/useColumnSettings'
 import dayjs from 'dayjs'
 
+// 价格列名统一为「单价」：后端按单价入库到每一条资产，合计 = 单价 × 数量（只读计算）
 const defaultColumns: ColumnOption[] = [
   { key: 'title', label: '标题', visible: true },
   { key: 'quantity', label: '数量', visible: true },
-  { key: 'estimatedPrice', label: '预估价格', visible: true },
-  { key: 'actualPrice', label: '实际价格', visible: false },
+  { key: 'estimatedPrice', label: '单价', visible: true },
+  { key: 'totalPrice', label: '合计', visible: true },
+  { key: 'actualPrice', label: '实际单价', visible: false },
   { key: 'status', label: '状态', visible: true },
   { key: 'approverComment', label: '审批意见', visible: false },
   { key: 'region', label: '地区', visible: true },
@@ -256,6 +381,8 @@ const {
 } = useColumnSettings('purchase-columns', defaultColumns)
 
 const purchaseStore = usePurchaseStore()
+const router = useRouter()
+const route = useRoute()
 const { has } = usePermissions()
 const formRef = ref<FormInstance>()
 const loading = ref(false)
@@ -271,6 +398,14 @@ const purchaseDialogVisible = ref(false)
 const purchaseSubmitting = ref(false)
 const actualPrice = ref<number | undefined>()
 const purchaseRequestId = ref<number | null>(null)
+const purchaseTarget = ref<PurchaseRequest | null>(null)
+
+// 入库结果 / 关联资产
+const assetDialogVisible = ref(false)
+const assetDialogLoading = ref(false)
+const assetDialogTitle = ref('采购入库资产')
+const assetDialogSummary = ref('')
+const assetDialogAssets = ref<PurchaseAssetSummary[]>([])
 
 const form = reactive({
   title: '',
@@ -287,6 +422,92 @@ const rules: FormRules = {
 }
 
 const dialogTitle = computed(() => dialogMode.value === 'create' ? '新增采购申请' : '编辑采购申请')
+
+// ── 价格语义：单价 × 数量 = 合计（金额两位小数） ──
+function formatMoney(value: number | string | null | undefined): string {
+  if (value === null || value === undefined || value === '') return '-'
+  const n = Number(value)
+  return Number.isFinite(n) ? `¥${n.toFixed(2)}` : '-'
+}
+
+/** 生效单价：实际单价优先，其次为单价 */
+function rowUnitPrice(row: PurchaseRequest): number | null {
+  const raw = row.actualPrice ?? row.estimatedPrice
+  if (raw === null || raw === undefined) return null
+  const n = Number(raw)
+  return Number.isFinite(n) ? n : null
+}
+
+/** 合计 = 单价 × 数量 */
+function rowTotal(row: PurchaseRequest): number | null {
+  const unit = rowUnitPrice(row)
+  if (unit === null) return null
+  const qty = Number(row.quantity)
+  return Number.isFinite(qty) ? unit * qty : null
+}
+
+/** 合计的计算口径说明（实际单价优先，其次单价） */
+function rowTotalHint(row: PurchaseRequest): string {
+  const unit = rowUnitPrice(row)
+  if (unit === null) return ''
+  const qty = Number(row.quantity) || 0
+  const label = row.actualPrice !== null && row.actualPrice !== undefined ? '实际单价' : '单价'
+  return `${label} ${formatMoney(unit)} × 数量 ${qty} = ${formatMoney(unit * qty)}`
+}
+
+// 弹窗里的只读合计
+const formTotalText = computed(() => {
+  const price = form.estimated_price
+  const qty = Number(form.quantity)
+  if (price === null || price === undefined || !Number.isFinite(qty) || qty <= 0) return '-'
+  return formatMoney(Number(price) * qty)
+})
+
+const purchaseQuantity = computed(() => Math.max(Number(purchaseTarget.value?.quantity) || 1, 1))
+
+const purchaseTotalText = computed(() => {
+  const unit = actualPrice.value ?? purchaseTarget.value?.estimatedPrice ?? null
+  if (unit === null || unit === undefined) return '-'
+  return formatMoney(Number(unit) * purchaseQuantity.value)
+})
+
+// ── 资产状态 / 入库资产 ──
+const assetStatusMap: Record<string, string> = {
+  in_use: '在用',
+  idle: '闲置',
+  maintenance: '维保中',
+  retired: '已退役',
+  scrapped: '已报废'
+}
+
+function assetStatusLabel(status: string): string {
+  return assetStatusMap[status] || status || '-'
+}
+
+function goAssetDetail(id: number) {
+  assetDialogVisible.value = false
+  router.push(`/assets/${id}`)
+}
+
+/** 已采购单据：用 purchaseAssetsApi.list(requestId) 读取关联资产 */
+async function openAssetDialog(row: PurchaseRequest) {
+  assetDialogTitle.value = `入库资产 · ${row.title}`
+  assetDialogSummary.value = '正在加载该采购单关联的资产…'
+  assetDialogAssets.value = []
+  assetDialogVisible.value = true
+  assetDialogLoading.value = true
+  try {
+    const res = await purchaseAssetsApi.list(row.id)
+    const list = Array.isArray(res.data) ? res.data : []
+    assetDialogAssets.value = list
+    assetDialogSummary.value = `该采购单关联 ${list.length} 条资产（数量 ${row.quantity}）`
+  } catch {
+    // Toast handled by the request interceptor
+    assetDialogSummary.value = '加载关联资产失败'
+  } finally {
+    assetDialogLoading.value = false
+  }
+}
 
 const statusMap: Record<string, string> = {
   draft: '草稿',
@@ -385,17 +606,41 @@ async function handleSubmitRequest(id: number) {
 function handlePurchase(row: PurchaseRequest) {
   if (purchaseSubmitting.value) return
   purchaseRequestId.value = row.id ?? null
-  actualPrice.value = row.estimatedPrice ?? undefined
+  purchaseTarget.value = row
+  actualPrice.value = row.actualPrice ?? row.estimatedPrice ?? undefined
   purchaseDialogVisible.value = true
 }
 
 async function confirmPurchase() {
   if (purchaseRequestId.value === null || purchaseSubmitting.value) return
+  const requestId = purchaseRequestId.value
   purchaseSubmitting.value = true
   try {
-    await purchaseStore.markPurchased(purchaseRequestId.value, actualPrice.value)
-    ElMessage.success('已标记为已采购')
+    // POST /purchase-requests/{id}/purchase 返回 { purchase_request, assets: [...] }
+    // —— 按 quantity 生成 N 条资产，不能假设只有一条。
+    const res: any = await purchasesApi.markPurchased(requestId, actualPrice.value ?? undefined)
+    const data = res?.data || {}
+    let assets: PurchaseAssetSummary[] = Array.isArray(data.assets) ? data.assets : []
+    if (assets.length === 0) {
+      // 响应未带资产时回退到关联资产接口
+      try {
+        const fallback = await purchaseAssetsApi.list(requestId)
+        assets = Array.isArray(fallback.data) ? fallback.data : []
+      } catch {
+        assets = []
+      }
+    }
     purchaseDialogVisible.value = false
+    await purchaseStore.fetchRequests().catch(() => {})
+    if (assets.length > 0) {
+      ElMessage.success(`已标记为已采购，已生成 ${assets.length} 条资产`)
+    } else {
+      ElMessage.warning('已标记为已采购，但未查询到生成的资产')
+    }
+    assetDialogTitle.value = '采购入库结果'
+    assetDialogSummary.value = `已生成 ${assets.length} 条资产（采购数量 ${purchaseTarget.value?.quantity ?? assets.length}），点击编号可跳转资产详情`
+    assetDialogAssets.value = assets
+    assetDialogVisible.value = true
   } catch {
     // Toast handled by the request interceptor
   } finally {
@@ -444,9 +689,56 @@ async function handlePageChange(page: number) {
 
 onMounted(() => {
   // Toasts are owned by the interceptor — swallow rejections so they do not bubble as unhandled
-  purchaseStore.fetchRequests().catch(() => {})
+  purchaseStore
+    .fetchRequests()
+    .catch(() => {})
+    .then(() => applyRouteFocus())
   purchaseStore.fetchSuppliers().catch(() => {})
 })
+
+// ───────────── 从资产详情跳转定位（/purchases?id=N） ─────────────
+const focusId = ref<number | null>(null)
+const focusRequest = ref<PurchaseRequest | null>(null)
+const focusMissing = ref(false)
+
+const focusOnPage = computed(() =>
+  Boolean(focusId.value && purchaseStore.requests.some(row => row.id === focusId.value))
+)
+
+function rowClassName({ row }: { row: PurchaseRequest }) {
+  return focusId.value && row.id === focusId.value ? 'focus-row' : ''
+}
+
+function clearFocus() {
+  focusId.value = null
+  focusRequest.value = null
+  focusMissing.value = false
+  // 去掉地址栏里的 id，避免刷新后再次定位
+  const query = { ...route.query }
+  delete query.id
+  router.replace({ path: route.path, query }).catch(() => {})
+}
+
+async function applyRouteFocus() {
+  const raw = route.query.id
+  const text = Array.isArray(raw) ? raw[0] : raw
+  const id = Number(text)
+  if (!text || !Number.isFinite(id) || id <= 0) return
+  focusId.value = Math.trunc(id)
+
+  const hit = purchaseStore.requests.find(row => row.id === focusId.value)
+  if (hit) {
+    focusRequest.value = hit
+    return
+  }
+  // 不在当前页：单独查一次，拿到标题与关联资产入口
+  try {
+    const res = await purchasesApi.get(focusId.value)
+    focusRequest.value = res.data
+  } catch {
+    focusMissing.value = true
+  }
+}
 </script>
 
 <style scoped>
@@ -502,6 +794,26 @@ onMounted(() => {
   flex-wrap: wrap;
 }
 
+.focus-alert {
+  margin-bottom: 12px;
+}
+
+.focus-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.focus-note {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+/* el-table 的行在子组件里渲染，需要穿透 scoped 样式 */
+:deep(.el-table__row.focus-row > td.el-table__cell) {
+  background-color: var(--el-color-primary-light-9);
+}
+
 .search-input {
   flex: 1;
   min-width: 200px;
@@ -528,6 +840,70 @@ onMounted(() => {
 .no-action {
   color: var(--text-muted);
   font-size: 12px;
+}
+
+.price-note {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 12px;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm, 6px);
+  background: var(--bg-page);
+  border: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+
+.readonly-total {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.total-cell {
+  font-variant-numeric: tabular-nums;
+}
+
+.field-hint {
+  width: 100%;
+  font-size: 12px;
+  color: var(--text-muted);
+  line-height: 1.5;
+  margin-top: 4px;
+}
+
+.purchase-target {
+  font-size: 13px;
+  color: var(--text-primary);
+  word-break: break-all;
+}
+
+.purchase-alert {
+  margin-top: 4px;
+}
+
+.asset-dialog-summary {
+  font-size: 13px;
+  color: var(--text-secondary);
+  margin-bottom: 10px;
+  line-height: 1.5;
+}
+
+.asset-dialog-body {
+  min-height: 90px;
+}
+
+.asset-link {
+  color: var(--primary);
+  font-weight: 500;
+  text-decoration: none;
+}
+
+.asset-link:hover {
+  text-decoration: underline;
 }
 
 .custom-dialog :deep(.el-dialog) {

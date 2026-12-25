@@ -4,13 +4,13 @@ from __future__ import annotations
 import csv
 import io
 import logging
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from typing import AsyncIterator
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from fastapi.responses import StreamingResponse
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload
 
@@ -40,6 +40,8 @@ from app.schemas.schemas import (
     AssetResponse,
     AssetUpdate,
 )
+from app.services.asset_names import apply_names, load_reference_names
+from app.services.asset_state import ensure_transition, parse_import_status
 from app.services.audit_service import log_action, snapshot
 
 logger = logging.getLogger(__name__)
@@ -91,6 +93,38 @@ def _filters(
     if region:
         clauses.append(Asset.region.ilike(f"%{region.strip()}%"))
     return clauses
+
+
+# 智能助手建议卡用到的「数据质量」筛选：值同时接受 snake_case 与 camelCase
+_MISSING_FIELDS = {
+    "serialnumber": "serial_number",
+    "purchasedate": "purchase_date",
+    "assignedto": "assigned_to",
+}
+
+
+def _missing_clause(missing: str) -> list:
+    key = (missing or "").replace("_", "").strip().lower()
+    field = _MISSING_FIELDS.get(key)
+    if field is None:
+        raise HTTPException(
+            status_code=422,
+            detail="missing 只能是 serial_number / purchase_date / assigned_to",
+        )
+    if field == "serial_number":
+        return [or_(Asset.serial_number.is_(None), Asset.serial_number == "")]
+    if field == "purchase_date":
+        return [Asset.purchase_date.is_(None)]
+    return [Asset.assigned_to.is_(None)]
+
+
+def _idle_clauses(idle_days: int) -> list:
+    """与 AI 建议/提醒中心一致：闲置状态且最近更新早于 N 天前。"""
+    cutoff = _now() - timedelta(days=int(idle_days))
+    return [
+        Asset.status == AssetStatus.IDLE,
+        func.coalesce(Asset.updated_at, Asset.created_at) < cutoff,
+    ]
 
 
 async def _get_asset_or_404(db: AsyncSession, asset_id: int) -> Asset:
@@ -159,12 +193,27 @@ async def list_assets(
     status: str | None = Query(default=None),
     department_id: int | None = Query(default=None),
     region: str | None = Query(default=None, max_length=100),
+    assigned_to: int | None = Query(default=None, description="按使用人过滤（仍受数据范围限制）"),
+    missing: str | None = Query(
+        default=None,
+        max_length=40,
+        description="筛选缺少关键字段的资产：serial_number / purchase_date / assigned_to",
+    ),
+    idle_days: int | None = Query(
+        default=None, ge=1, le=3650, description="闲置超过 N 天（仅闲置状态，按最近更新时间）"
+    ),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
     db: AsyncSession = Depends(get_db),
     ctx: PermissionContext = Depends(get_permission_context),
 ) -> AssetListResponse:
     clauses = _filters(keyword, category_id, status, department_id, region)
+    if assigned_to is not None:
+        clauses.append(Asset.assigned_to == assigned_to)
+    if missing:
+        clauses.extend(_missing_clause(missing))
+    if idle_days is not None:
+        clauses.extend(_idle_clauses(idle_days))
     scope = await asset_scope_condition(db, ctx)
     if scope is not None:
         clauses.append(scope)
@@ -185,7 +234,13 @@ async def list_assets(
             .limit(page_size)
         )
     ).scalars().all()
-    return AssetListResponse(total=total, items=[AssetResponse.model_validate(a) for a in rows])
+    names = await load_reference_names(db, rows)
+    items = []
+    for asset in rows:
+        item = AssetResponse.model_validate(asset)
+        apply_names(item, asset, names)
+        items.append(item)
+    return AssetListResponse(total=total, items=items)
 
 
 @router.get("/stats")
@@ -315,9 +370,9 @@ async def import_assets(
             continue
 
         try:
-            status = AssetStatus((row.get("状态") or "idle").strip() or "idle")
-        except ValueError:
-            errors.append(f"第{row_num}行：状态「{row.get('状态')}」无效")
+            status = parse_import_status(row.get("状态"))
+        except ValueError as exc:
+            errors.append(f"第{row_num}行：{exc}")
             skipped += 1
             continue
 
@@ -406,10 +461,19 @@ async def export_assets(
     status: str | None = Query(default=None),
     department_id: int | None = Query(default=None),
     region: str | None = Query(default=None, max_length=100),
+    assigned_to: int | None = Query(default=None),
+    missing: str | None = Query(default=None, max_length=40),
+    idle_days: int | None = Query(default=None, ge=1, le=3650),
     db: AsyncSession = Depends(get_db),
     ctx: PermissionContext = Depends(get_permission_context),
 ) -> StreamingResponse:
     clauses = _filters(keyword, category_id, status, department_id, region)
+    if assigned_to is not None:
+        clauses.append(Asset.assigned_to == assigned_to)
+    if missing:
+        clauses.extend(_missing_clause(missing))
+    if idle_days is not None:
+        clauses.extend(_idle_clauses(idle_days))
     scope = await asset_scope_condition(db, ctx)
     if scope is not None:
         clauses.append(scope)
@@ -502,6 +566,11 @@ async def get_asset(
     payload = AssetResponse.model_validate(asset).model_dump()
     user = asset.assigned_to_user
     payload["assigned_user_name"] = (user.full_name or user.username) if user else None
+    # Same display names as the list endpoint, resolved from the row itself.
+    names = await load_reference_names(db, [asset])
+    payload["department_name"] = names.departments.get(asset.department_id) if asset.department_id else None
+    payload["category_name"] = names.categories.get(asset.category_id) if asset.category_id else None
+    payload["supplier_name"] = names.suppliers.get(asset.supplier_id) if asset.supplier_id else None
     return payload
 
 
@@ -519,6 +588,8 @@ async def create_asset(
         department_id=asset_in.department_id,
         assigned_to=asset_in.assigned_to,
     )
+    if asset_in.status == AssetStatus.SCRAPPED:
+        raise HTTPException(status_code=400, detail="新建资产不能直接为已报废状态，请通过报废处置流程办理")
     await _assert_department_allowed(db, ctx, asset_in.department_id)
     await _assert_unique(db, asset_code=asset_in.asset_code, serial_number=asset_in.serial_number)
 
@@ -552,6 +623,9 @@ async def update_asset(
     await ensure_asset_visible(db, ctx, asset)
 
     changes = asset_in.model_dump(exclude_unset=True)
+    # `status: null` in the body means "no change" — status is NOT NULL in the DB.
+    if "status" in changes and changes["status"] is None:
+        changes.pop("status")
     await _validate_references(
         db,
         category_id=changes.get("category_id"),
@@ -567,6 +641,10 @@ async def update_asset(
         serial_number=changes.get("serial_number"),
         exclude_id=asset.id,
     )
+    new_status = changes.get("status")
+    if new_status is not None and new_status != asset.status:
+        # Manual status edits must respect the state machine (scrapped is unreachable here).
+        ensure_transition(asset.status, new_status)
 
     before = snapshot(asset, _ASSET_FIELDS)
     for key, value in changes.items():
